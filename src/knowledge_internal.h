@@ -4,7 +4,7 @@
 
 #include <stddef.h>
 
-#define SK_VERSION "0.1.0-alpha.1"
+#define SK_VERSION "0.1.0-alpha.2"
 #define SK_PATH_LIMIT 4096U
 #define SK_TITLE_LIMIT 512U
 #define SK_VALUE_LIMIT 4096U
@@ -130,6 +130,7 @@ int sk_run_capture(char *const arguments[], char **output, size_t *size_out,
                    int timeout_ms, char *error, size_t error_size);
 
 char *sk_inspect_json(const sk_vault *vault, size_t *size_out);
+char *sk_notes_json(const sk_vault *vault, size_t *size_out);
 char *sk_index_json(const sk_vault *vault, const sk_index_stats *stats,
                     size_t *size_out);
 char *sk_graph_json(const sk_vault *vault, size_t scope_index, unsigned depth,

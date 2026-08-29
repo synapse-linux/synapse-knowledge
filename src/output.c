@@ -148,6 +148,42 @@ static json_object *note_json(const sk_note *note) {
     return item;
 }
 
+char *sk_notes_json(const sk_vault *vault, size_t *size_out) {
+    if (!vault) return NULL;
+    json_object *root = json_object_new_object();
+    json_object *summary = json_object_new_object();
+    json_object *notes = json_object_new_array();
+    if (!root || !summary || !notes) {
+        if (root) json_object_put(root);
+        if (summary) json_object_put(summary);
+        if (notes) json_object_put(notes);
+        return NULL;
+    }
+    json_object_object_add(root, "schema",
+                           json_object_new_string("synapse.knowledge.notes/v1"));
+    json_object_object_add(root, "vaultSha256",
+                           json_object_new_string(vault->vault_sha256));
+    json_object_object_add(summary, "notes",
+                           json_object_new_int64((int64_t)vault->note_count));
+    json_object_object_add(summary, "sourceBytes",
+                           json_object_new_int64((int64_t)vault->total_source_bytes));
+    json_object_object_add(summary, "invalidNotes",
+                           json_object_new_int64((int64_t)vault->invalid_note_count));
+    for (size_t i = 0; i < vault->note_count; i++) {
+        json_object *item = note_json(&vault->notes[i]);
+        if (!item) {
+            json_object_put(root);
+            json_object_put(summary);
+            json_object_put(notes);
+            return NULL;
+        }
+        json_object_array_add(notes, item);
+    }
+    json_object_object_add(root, "summary", summary);
+    json_object_object_add(root, "notes", notes);
+    return serialize(root, size_out);
+}
+
 static json_object *unresolved_json(const sk_vault *vault, const sk_reference *reference) {
     json_object *item = json_object_new_object();
     json_object *candidates = json_object_new_array();

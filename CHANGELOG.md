@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased — 0.1.0-alpha.1
+## Unreleased — 0.1.0-alpha.2
+
+- Add the deterministic `synapse.knowledge.notes/v1` inventory contract for
+  bounded presentation clients.
+- Add an optional Qt 6 Widgets application over exact Knowledge and Editor
+  process contracts while retaining the CLI-only build.
+- Add native note filtering, source editing, backlinks, Editor-owned undo/redo,
+  external conflict watching and explicit conflict-safe atomic save.
+- Preserve BOM, CRLF and unknown Markdown outside exact edited ranges through a
+  UTF-16-display-to-UTF-8-source boundary map.
+- Add the pinned 64-locale GUI manifest, stable translation IDs, `en_US`
+  fallback, RTL layout and explicitly unfinished non-English catalogs.
+- Fail closed on unknown schemas, malformed post-write receipts, traversal IDs,
+  stale source identity and unsafe provider output.
+
+## 0.1.0-alpha.1
 
 - Add bounded recursive Markdown vault inventory without following symlinks.
 - Consume `synapse.doc.links/v1` through timeout- and output-bounded direct argv.

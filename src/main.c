@@ -16,6 +16,8 @@ static void usage(FILE *output) {
           "                              [--format text|json]\n"
           "  synapse-knowledge inspect VAULT [--allow-invalid] [--no-index]\n"
           "                                [--rebuild-index] [--format text|json]\n"
+          "  synapse-knowledge notes VAULT [--allow-invalid] [--no-index]\n"
+          "                              [--rebuild-index] [--format text|json]\n"
           "  synapse-knowledge graph VAULT [--scope NOTE] [--depth 0..8]\n"
           "                                [--allow-invalid] [--no-index]\n"
           "                                [--rebuild-index] [--format text|json]\n"
@@ -130,6 +132,29 @@ static int command_inspect(int argc, char **argv) {
     return 0;
 }
 
+static int command_notes(int argc, char **argv) {
+    if (argc < 3) return 2;
+    output_format format;
+    int allow_invalid = 0;
+    sk_index_mode index_mode = SK_INDEX_AUTO;
+    if (command_options(argc, argv, 3, &format, &allow_invalid, &index_mode) != 0)
+        return 2;
+    sk_vault vault; sk_vault_init(&vault);
+    sk_index_stats stats = {0};
+    if (load_vault(argv[2], allow_invalid, index_mode, &stats, &vault) != 0) return 1;
+    if (format == OUTPUT_JSON) {
+        size_t size = 0;
+        char *json = sk_notes_json(&vault, &size);
+        if (!json) { sk_vault_free(&vault); return 1; }
+        write_json(json, size);
+    } else {
+        printf("Knowledge notes: %zu notes, %zu bytes, %zu invalid\n",
+               vault.note_count, vault.total_source_bytes, vault.invalid_note_count);
+    }
+    sk_vault_free(&vault);
+    return 0;
+}
+
 static int command_graph(int argc, char **argv) {
     if (argc < 3) return 2;
     output_format format = OUTPUT_TEXT;
@@ -231,6 +256,8 @@ int main(int argc, char **argv) {
         result = command_index(argc, argv);
     else if (argc >= 2 && strcmp(argv[1], "inspect") == 0)
         result = command_inspect(argc, argv);
+    else if (argc >= 2 && strcmp(argv[1], "notes") == 0)
+        result = command_notes(argc, argv);
     else if (argc >= 2 && strcmp(argv[1], "graph") == 0)
         result = command_graph(argc, argv);
     else if (argc >= 2 && strcmp(argv[1], "backlinks") == 0)

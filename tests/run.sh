@@ -11,10 +11,11 @@ export SYNAPSE_KNOWLEDGE_DOC=$doc_binary
 export SYNAPSE_KNOWLEDGE_CACHE_HOME=$root/cache
 mkdir -m 0700 "$SYNAPSE_KNOWLEDGE_CACHE_HOME"
 
-[[ $($binary --version) == 'synapse-knowledge 0.1.0-alpha.1' ]]
+[[ $($binary --version) == 'synapse-knowledge 0.1.0-alpha.2' ]]
 $binary --help | grep -Fq 'Read-only bounded Markdown vault inventory'
 
 $binary inspect "$fixtures/vault" --format json >"$root/inspect.json"
+$binary notes "$fixtures/vault" --format json >"$root/notes.json"
 $binary graph "$fixtures/vault" --format json >"$root/graph-a.json"
 $binary graph "$fixtures/vault" --format json >"$root/graph-b.json"
 $binary graph "$fixtures/vault" --scope Home --depth 1 --format json >"$root/graph-home.json"
@@ -23,17 +24,19 @@ cmp "$root/graph-a.json" "$root/graph-b.json"
 $binary backlinks "$fixtures/vault" Home --format json >"$root/backlinks-home.json"
 $binary backlinks "$fixtures/vault" System --format json >"$root/backlinks-system.json"
 $binary inspect "$fixtures/vault" >"$root/inspect.txt"
+$binary notes "$fixtures/vault" >"$root/notes.txt"
 $binary graph "$fixtures/vault" >"$root/graph.txt"
 $binary backlinks "$fixtures/vault" Home >"$root/backlinks.txt"
 grep -Fxq 'Knowledge vault: 5 notes, 9 references, 1 missing, 1 ambiguous, 0 invalid' "$root/inspect.txt"
+grep -Fxq 'Knowledge notes: 5 notes, 644 bytes, 0 invalid' "$root/notes.txt"
 grep -Eq '^Knowledge graph: [0-9]+ bytes, scope global, depth 0$' "$root/graph.txt"
 grep -Fxq 'Backlinks for Home.md: 2' "$root/backlinks.txt"
 
-python - "$fixtures/vault" "$root/inspect.json" "$root/graph-a.json" \
+python - "$fixtures/vault" "$root/inspect.json" "$root/notes.json" "$root/graph-a.json" \
          "$root/graph-home.json" "$root/graph-home-zero.json" \
          "$root/backlinks-home.json" "$root/backlinks-system.json" <<'PY'
 import json,os,sys
-vault,inspect_path,graph_path,scoped_path,zero_path,home_path,system_path=sys.argv[1:]
+vault,inspect_path,notes_path,graph_path,scoped_path,zero_path,home_path,system_path=sys.argv[1:]
 inspect=json.load(open(inspect_path))
 assert set(inspect)=={'schema','vaultSha256','summary'}
 assert inspect['schema']=='synapse.knowledge.inspect/v1'
@@ -42,6 +45,15 @@ assert inspect['summary']=={
  'notes':5,'sourceBytes':644,'references':9,'resolved':5,'self':0,
  'missing':1,'ambiguous':1,'external':1,'attachments':1,
  'metadataValues':5,'invalidNotes':0,'skippedSymlinks':0,'skippedControlDirectories':1}
+notes=json.load(open(notes_path))
+assert set(notes)=={'schema','vaultSha256','summary','notes'}
+assert notes['schema']=='synapse.knowledge.notes/v1'
+assert notes['vaultSha256']==inspect['vaultSha256']
+assert notes['summary']=={'notes':5,'sourceBytes':644,'invalidNotes':0}
+assert [n['id'] for n in notes['notes']]==[
+ 'Architecture.md','Home.md','docs/Guide.md','folder/Shared.md','other/Shared.md']
+assert all(set(n)=={'id','title','sourceSha256','sourceBytes','status','aliases','tags'}
+           for n in notes['notes'])
 graph=json.load(open(graph_path))
 assert set(graph)=={'schema','vaultSha256','scope','depth','summary','nodes','edges','unresolved'}
 assert graph['schema']=='synapse.knowledge.graph/v1'
@@ -85,6 +97,9 @@ PY
 LC_ALL=C.UTF-8 $binary inspect "$fixtures/vault" --format json >"$root/locale-c.json"
 LC_ALL=it_IT.UTF-8 $binary inspect "$fixtures/vault" --format json >"$root/locale-it.json"
 cmp "$root/locale-c.json" "$root/locale-it.json"
+LC_ALL=C.UTF-8 $binary notes "$fixtures/vault" --format json >"$root/notes-locale-c.json"
+LC_ALL=ar_EG.UTF-8 $binary notes "$fixtures/vault" --format json >"$root/notes-locale-ar.json"
+cmp "$root/notes-locale-c.json" "$root/notes-locale-ar.json"
 
 # A root symlink is rejected; symlinked notes are skipped and never followed.
 cp -a "$fixtures/vault" "$root/vault"
@@ -214,6 +229,9 @@ done
 $binary inspect "$root/incremental-vault" --format json >"$root/cached-inspect.json"
 $binary inspect "$root/incremental-vault" --no-index --format json >"$root/direct-inspect.json"
 cmp "$root/cached-inspect.json" "$root/direct-inspect.json"
+$binary notes "$root/incremental-vault" --format json >"$root/cached-notes.json"
+$binary notes "$root/incremental-vault" --no-index --format json >"$root/direct-notes.json"
+cmp "$root/cached-notes.json" "$root/direct-notes.json"
 
 printf '%s\n' 'Changed text.' >>"$root/incremental-vault/Home.md"
 $binary index "$root/incremental-vault" --format json >"$root/index-changed.json"

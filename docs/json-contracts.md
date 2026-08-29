@@ -27,6 +27,14 @@ skipped symlinks and skipped control directories. Its shape and bytes are
 independent of whether parser packets came from the persistent index or a
 memory-only scan.
 
+## `synapse.knowledge.notes/v1`
+
+Bounded, deterministically ordered note inventory for presentation clients. The
+root contains only `schema`, `vaultSha256`, `summary` and `notes`. `summary`
+contains `notes`, `sourceBytes` and `invalidNotes`. Each note contains the
+normalized relative `id`, title, source SHA-256 and byte count, parse `status`,
+aliases and tags. Absolute vault paths are never emitted.
+
 ## `synapse.knowledge.graph/v1`
 
 Deterministic global or bounded local note graph. `scope` is empty for a global

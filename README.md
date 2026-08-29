@@ -1,30 +1,67 @@
 # Synapse Knowledge
 
-Read-only, local-first Markdown vault indexer for Synapse. The C17 authority
-inventories notes, aliases, tags and source-ranged links; resolves deterministic
-backlinks; and emits a typed knowledge graph without changing the vault.
+Local-first Markdown vault tooling for Synapse. The C17 authority inventories
+notes, aliases, tags and source-ranged links; maintains a disposable incremental
+index; resolves deterministic backlinks; and emits typed knowledge graphs without
+changing the vault. An optional Qt 6 Widgets client adds native source editing
+without moving parser or filesystem authority into the GUI.
 
 ```bash
 synapse-knowledge index ~/Notes --format json
 synapse-knowledge inspect ~/Notes --format json
+synapse-knowledge notes ~/Notes --format json
 synapse-knowledge graph ~/Notes --scope Home --depth 2 --format json
 synapse-knowledge backlinks ~/Notes Home --format json
+
+synapse-knowledge-gui --vault /absolute/path/to/Notes --note Home.md
 ```
 
-Markdown parsing is delegated to the installed `synapse-doc links` command
-through bounded direct argv and exact `synapse.doc.links/v1` JSON. Synapse
-Knowledge does not copy the parser, execute a shell, load Obsidian plugins or
-interpret `.obsidian` content. `.obsidian`, `.git` and `.trash` subtrees are
-skipped; symlinks are never followed.
+Markdown parsing is delegated to `synapse-doc links` through bounded direct argv
+and exact `synapse.doc.links/v1` JSON. Graph presentation remains delegated to
+Synapse Chart. The application does not copy either implementation, execute a
+shell, load Obsidian plugins or interpret `.obsidian` content. `.obsidian`,
+`.git` and `.trash` subtrees are skipped; symlinks are never followed.
+
+## Qt 6 lossless editor
+
+The GUI consumes `synapse.knowledge.notes/v1` and backlink contracts from the C
+CLI. It opens source through `synapse.editor.document/v1`, and every user edit is
+converted into a half-open UTF-8 byte-range operation. The complete bounded
+operation journal is previewed by Synapse Editor before the GUI accepts the new
+text. Undo and redo are Editor operations rather than an independent GUI history.
+
+Saving requires the original source SHA-256 and invokes the Editor's explicit
+atomic write path. A one-second bounded Editor watcher detects source identity or
+content changes and disables saving until the user reloads. The GUI never writes
+a Markdown file itself. BOM and CRLF source form remains intact outside the exact
+edited range; newly inserted line endings follow the document's dominant form.
+After a successful save, Synapse Knowledge refreshes its disposable index and
+reloads the authoritative note contract.
+
+The first graphical slice provides:
+
+- bounded note inventory and local title/path/tag filtering;
+- native Qt text shaping, IME, clipboard and accessibility behavior;
+- source editing, Editor-backed undo/redo and conflict-safe save;
+- typed invalid-note and external-conflict banners;
+- backlinks with navigation to their relative source notes;
+- direct-argv, timeout-bound provider processes with exact-major validation;
+- 64 selectable pinned GUI locale IDs with deterministic `en_US` per-message
+  fallback and RTL layout direction.
+
+Only the `en_US` catalog is translated in this development branch. The other 63
+catalogs are deliberately unfinished and fall back to English; translation
+coverage must not be described as production-complete. Embedded rendered
+preview, graph launching, note creation/rename, attachment workflows and
+full-text search remain later independently gated GUI capabilities.
 
 ## Disposable incremental index
 
-Every command inventories and hashes the Markdown sources, then reuses parser
-contracts only when the relative note ID, source size, SHA-256 and validated
-Synapse Doc version identity all match. New and changed notes are reparsed;
-deleted IDs are removed in the same SQLite transaction. Resolution uses bounded
-sorted path, basename and alias indexes rather than scanning every note for every
-link.
+Every command inventories and hashes Markdown sources, then reuses parser
+contracts only when relative note ID, source size, SHA-256 and validated Synapse
+Doc identity all match. New and changed notes are reparsed; deleted IDs are
+removed in the same SQLite transaction. Resolution uses sorted path, basename
+and alias indexes rather than scanning every note for every link.
 
 The private database defaults to:
 
@@ -32,50 +69,50 @@ The private database defaults to:
 ${XDG_CACHE_HOME:-$HOME/.cache}/synapse-knowledge/indexes/<vault-identity>.sqlite3
 ```
 
-`SYNAPSE_KNOWLEDGE_CACHE_HOME` selects a different bounded absolute cache root.
-The root and generated directories must be private, owned, real directories.
-The database is mode `0600`, non-symlinked, schema-versioned and bound to a
-one-way identity of the canonical vault root; it stores no absolute vault path.
-It contains relative IDs, source hashes/sizes and validated parser contracts,
-never the authoritative Markdown body.
+`SYNAPSE_KNOWLEDGE_CACHE_HOME` selects another bounded absolute cache root. The
+root and generated directories must be private, owned, real directories. The
+database is mode `0600`, non-symlinked, schema-versioned and bound to a one-way
+identity of the canonical vault root; it stores no absolute vault path or
+Markdown body.
 
 - `index` requires persistent storage and reports refreshed/reused/removed notes.
 - `--rebuild-index` atomically discards the generated database and reparses all
-  notes. It is the recovery path for an unsupported or damaged index.
+  notes.
 - `--no-index` performs a memory-only scan and writes no persistent data.
-- Other commands use the index automatically and fall back to memory-only mode
-  only when no cache environment is available.
+- Other commands fall back to memory-only operation only when no cache
+  environment exists.
 
-Removing the database loses no user data. On the qualification vault, the first
-26.8k-note build took about 38 seconds; an unchanged full refresh and a scoped
-graph both completed in about 0.4 seconds.
+Removing the database loses no user data. Qualification on a 26.8k-note vault
+measured about 38 seconds for the first build and about 0.4 seconds for an
+unchanged refresh.
 
 ## Bounded safe profile
 
-- Up to 32,768 Markdown notes, 65,536 link references and 262,144 alias/tag values.
-- Global graph output is capped at 4,096 notes. Larger vaults use a bounded local
-  `--scope NOTE --depth 0..8` graph instead of creating an unusable artifact.
-- Up to 512 MiB of aggregate Markdown source, 64 directory levels, 32 MiB per
-  parser contract and a 2 GiB derived database ceiling.
+- Up to 32,768 Markdown notes, 65,536 references and 262,144 metadata values.
+- Global graph output is capped at 4,096 notes; larger vaults use local
+  `--scope NOTE --depth 0..8` projections.
+- Up to 512 MiB aggregate Markdown, 64 directory levels, 32 MiB per parser
+  contract and a 2 GiB derived database ceiling.
 - Stable note identity is the case-sensitive normalized vault-relative path.
-- Exact path resolution has priority. Basename and frontmatter alias resolution
-  must be unique; otherwise the target is reported as ambiguous.
-- Standard Markdown paths resolve relative to their source note. A path that
-  would escape the vault remains missing.
-- External URLs and attachments are typed but excluded from note graph edges.
-- Derived output never contains the absolute vault path.
-- Human CLI output is deterministic `en_US`; JSON is locale-neutral.
-- Default indexing fails closed on invalid Markdown sources. Explicit
-  `--allow-invalid` retains those files as `status=invalid` nodes with no
-  inferred links, so incompleteness remains visible rather than silent.
+- Exact path resolution wins; basename and aliases must resolve uniquely.
+- External URLs and attachments remain typed but are not note graph edges.
+- Machine output contains no absolute vault path.
+- Default indexing fails on invalid knowledge syntax. Explicit `--allow-invalid`
+  retains a visible `status=invalid` node without inferred links.
 
-The graph is a data contract, not a renderer. Synapse Chart owns layout and
-interactive presentation. Editing, GUI, full-text/semantic search, sync, plugins
-and Obsidian-complete link resolution remain later phases.
+## Building
 
-For tests against uninstalled components:
+The CLI remains buildable without Qt. A Qt 6 SDK enables the GUI automatically.
 
 ```bash
-make CORE_ROOT=/tmp/staged-core \
-     DOC_BINARY=/absolute/path/to/synapse-doc clean all test
+make CORE_ROOT=/tmp/staged-core BUILD_GUI=0 clean all test
+
+make CORE_ROOT=/tmp/staged-core BUILD_GUI=1 \
+     DOC_BINARY=/absolute/path/to/synapse-doc \
+     EDITOR_BINARY=/absolute/path/to/synapse-editor clean all test
 ```
+
+Development/testing provider overrides are accepted only as direct executable
+paths through `--knowledge-provider` and `--editor-provider`. Production defaults
+are fixed sibling or `/usr/bin` providers. Packaging, installation and Synapse OS
+composition remain separate acceptance gates.
