@@ -8,10 +8,11 @@ BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share
 LIBDIR ?= $(PREFIX)/lib
 BUILD_DIR ?= build
-VERSION := 0.1.0-alpha.2
+VERSION := 0.1.0-alpha.3
 SOURCE_DATE_EPOCH ?= 1
 DOC_BINARY ?= synapse-doc
 EDITOR_BINARY ?= synapse-editor
+CHART_BINARY ?= synapse-chart
 BUILD_GUI ?= auto
 
 BASE_CPPFLAGS = -D_FORTIFY_SOURCE=3 -DSYNAPSE_KNOWLEDGE_VERSION='"$(VERSION)"'
@@ -72,8 +73,8 @@ REPRO_FLAGS = -ffile-prefix-map=$(abspath $(BUILD_DIR))=build \
 	-ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fmacro-prefix-map=$(CURDIR)=.
 
 GUI_TARGET = $(BUILD_DIR)/synapse-knowledge-gui
-GUI_SOURCES = gui/main.cpp gui/models.cpp gui/json_command.cpp gui/source_projection.cpp gui/session.cpp gui/localization.cpp gui/window.cpp
-GUI_HEADERS = gui/models.h gui/json_command.h gui/source_projection.h gui/session.h gui/localization.h gui/window.h
+GUI_SOURCES = gui/main.cpp gui/models.cpp gui/json_command.cpp gui/source_projection.cpp gui/doc_preview.cpp gui/session.cpp gui/localization.cpp gui/window.cpp
+GUI_HEADERS = gui/models.h gui/json_command.h gui/source_projection.h gui/doc_preview.h gui/session.h gui/localization.h gui/window.h
 GUI_MOC = $(BUILD_DIR)/moc_models.cpp $(BUILD_DIR)/moc_session.cpp $(BUILD_DIR)/moc_localization.cpp
 GUI_LOCALES := $(shell tr '\n' ' ' < gui/i18n/locales.txt)
 GUI_FALLBACK_LOCALES := $(filter-out en_US,$(GUI_LOCALES))
@@ -146,8 +147,8 @@ $(GUI_TEST_MOC): tests/test_gui_session.cpp | $(BUILD_DIR)
 	"$(MOC6)" -o "$@" "$<"
 
 $(GUI_TEST_TARGET): tests/test_gui_session.cpp gui/models.cpp gui/json_command.cpp \
-		gui/source_projection.cpp gui/session.cpp gui/localization.cpp gui/window.cpp \
-		gui/models.h gui/json_command.h gui/source_projection.h gui/session.h \
+		gui/source_projection.cpp gui/doc_preview.cpp gui/session.cpp gui/localization.cpp gui/window.cpp \
+		gui/models.h gui/json_command.h gui/source_projection.h gui/doc_preview.h gui/session.h \
 		gui/localization.h gui/window.h \
 		$(BUILD_DIR)/moc_models.cpp $(BUILD_DIR)/moc_session.cpp \
 		$(BUILD_DIR)/moc_localization.cpp $(GUI_RCC) $(GUI_TEST_MOC) | $(BUILD_DIR)
@@ -155,7 +156,7 @@ $(GUI_TEST_TARGET): tests/test_gui_session.cpp gui/models.cpp gui/json_command.c
 		$(GUI_CXX_COMPAT) -Igui -I$(BUILD_DIR) \
 		$(shell $(PKG_CONFIG) --cflags $(GUI_TEST_PKGS)) -o "$@" \
 		tests/test_gui_session.cpp gui/models.cpp gui/json_command.cpp \
-		gui/source_projection.cpp gui/session.cpp gui/localization.cpp gui/window.cpp \
+		gui/source_projection.cpp gui/doc_preview.cpp gui/session.cpp gui/localization.cpp gui/window.cpp \
 		$(BUILD_DIR)/moc_models.cpp $(BUILD_DIR)/moc_session.cpp \
 		$(BUILD_DIR)/moc_localization.cpp $(GUI_RCC) \
 		$(BASE_LDFLAGS) $(LDFLAGS) $(shell $(PKG_CONFIG) --libs $(GUI_TEST_PKGS)) $(LDLIBS)
@@ -168,9 +169,10 @@ ifeq ($(GUI_ENABLED),1)
 		SYNAPSE_KNOWLEDGE_TEST_BACKEND="$(abspath $(TARGET))" \
 		SYNAPSE_KNOWLEDGE_TEST_EDITOR="$(EDITOR_BINARY)" \
 		SYNAPSE_KNOWLEDGE_TEST_DOC="$(DOC_BINARY)" \
+		SYNAPSE_KNOWLEDGE_TEST_CHART="$(CHART_BINARY)" \
 		"$(abspath $(GUI_TEST_TARGET))"
 	$(TEST_ENV) ./tests/run_gui.sh "$(abspath $(GUI_TARGET))" \
-		"$(abspath $(TARGET))" "$(EDITOR_BINARY)" "$(DOC_BINARY)"
+		"$(abspath $(TARGET))" "$(EDITOR_BINARY)" "$(DOC_BINARY)" "$(CHART_BINARY)"
 endif
 
 install: $(ALL_TARGETS)

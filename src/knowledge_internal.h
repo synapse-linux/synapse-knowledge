@@ -4,7 +4,7 @@
 
 #include <stddef.h>
 
-#define SK_VERSION "0.1.0-alpha.2"
+#define SK_VERSION "0.1.0-alpha.3"
 #define SK_PATH_LIMIT 4096U
 #define SK_TITLE_LIMIT 512U
 #define SK_VALUE_LIMIT 4096U

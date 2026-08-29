@@ -16,10 +16,11 @@ Synapse Doc: synapse.doc.links/v1│
 typed notes + source-ranged references
       │ bounded sorted path/basename/alias resolution
       ├──────────────► inspect/notes/backlinks ──► Qt 6 presentation
-      ▼                                              │ raw source only
-synapse.knowledge.graph/v1 ─────► Synapse Chart      ▼
-                                             Synapse Editor contracts
-                                             preview/history/watch/write
+      ▼                                              │ Editor-approved raw bytes
+synapse.knowledge.graph/v1 ─────► Synapse Chart      ├──► Synapse Doc AST preview
+      ▲                         interactive view      ▼
+      └──── bounded local scope               Synapse Editor contracts
+                                               preview/history/watch/write
 ```
 
 Markdown and attachments remain authoritative. Every index and graph is derived
@@ -90,6 +91,27 @@ Unknown fields, schema majors, absolute IDs, traversal components, duplicate
 identities, mismatched source hashes or inconsistent aggregate counts fail
 closed.
 
+## Derived preview and graph boundary
+
+A preview request snapshots only the raw bytes already accepted by Synapse
+Editor, writes them mode `0600` below an owned mode-`0700` temporary directory and
+invokes Synapse Doc with fixed direct argv. The GUI accepts only exact
+`synapse.doc.ast/v1`, requires `format=markdown`, verifies the packet's source
+size and SHA-256 against that snapshot, bounds every block and rejects unknown
+block kinds. A small Qt presentation adapter maps those typed blocks to native
+text formats. It does not parse Markdown, consume raw HTML, execute scripts or
+load document resources. The temporary source is removed after the provider
+completes; a newer edit supersedes any stale preview result.
+
+The graph action is available only for a saved, non-conflicted note. Knowledge
+produces a depth-2 local `synapse.knowledge.graph/v1`; the host validates its
+schema, vault identity, scope, depth and aggregate bounds before writing a
+mode-`0600` temporary packet. Synapse Chart validates the complete graph, owns
+layout and creates its private interactive artifact. The GUI reports success
+only after an exact `synapse.chart.view/v1` receipt with `opened=true`. The input
+packet is removed after success, rejection or timeout, and neither derived path
+is disclosed in an application contract.
+
 ## Lossless edit projection
 
 Qt owns shaping, IME, cursor behavior and accessibility through
@@ -123,7 +145,7 @@ installed above it. Unknown or malformed requests select `en_US`. RTL locale
 selection changes widget layout direction but never provider argv, JSON keys,
 note IDs or paths.
 
-This Alpha 2 branch has complete source text only for `en_US`; the other 63
+This Alpha 3 branch has complete source text only for `en_US`; the other 63
 catalogs are generated as explicitly unfinished fallback catalogs. Human
 translation and visual review remain required before production completeness can
 be claimed.

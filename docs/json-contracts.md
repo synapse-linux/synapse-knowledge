@@ -59,3 +59,19 @@ metadata, typed link fields and byte ranges. Cached packets are additionally
 bound to the validated `synapse-doc --version` identity and reparsed from
 Markdown whenever the source digest changes. It never accepts a best-effort or
 partially understood parser response.
+
+## Consumed `synapse.doc.ast/v1`
+
+The optional Qt preview accepts only a Markdown AST whose source byte count and
+SHA-256 exactly match the current raw bytes already approved by Synapse Editor.
+The root and every typed block use exact key sets. Unknown kinds, invalid heading
+levels, excessive strings, inconsistent warning counts and stale packets are
+rejected. The GUI converts typed blocks to native Qt text formatting; it does not
+consume document-provided HTML or executable content.
+
+## Consumed `synapse.chart.view/v1`
+
+After producing and bounding a local graph, the GUI delegates it to Synapse Chart
+and accepts only a knowledge-graph `global` view receipt with a valid derived
+artifact size/SHA-256 and `opened=true`. The receipt contains no artifact path.
+Unknown majors, C4 receipts, false `opened` values and extra fields fail closed.

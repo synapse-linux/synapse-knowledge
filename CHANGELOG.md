@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased — 0.1.0-alpha.2
+## Unreleased — 0.1.0-alpha.3
+
+- Add an embedded, non-HTML-executing Qt preview over exact-major
+  `synapse.doc.ast/v1` generated from the current Editor-approved raw bytes.
+- Add bounded local graph launch through `synapse.knowledge.graph/v1` and the
+  exact `synapse.chart.view/v1` receipt without copying Chart layout or rendering.
+- Keep preview and graph artifacts private, temporary and derived; neither path
+  is exposed through a machine contract or written into the vault.
+- Fail closed on stale source hashes, incompatible Doc/Chart contracts,
+  oversized derived packets and unsuccessful external graph launch receipts.
+
+## 0.1.0-alpha.2
 
 - Add the deterministic `synapse.knowledge.notes/v1` inventory contract for
   bounded presentation clients.

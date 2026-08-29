@@ -12,7 +12,7 @@
 #include <QTimer>
 
 #ifndef SYNAPSE_KNOWLEDGE_VERSION
-#define SYNAPSE_KNOWLEDGE_VERSION "0.1.0-alpha.2"
+#define SYNAPSE_KNOWLEDGE_VERSION "0.1.0-alpha.3"
 #endif
 
 namespace {
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("Lossless graphical Markdown vault editor for Synapse Knowledge"));
+        QStringLiteral("Lossless Markdown vault editor with Doc preview and Chart graphs"));
     parser.addHelpOption();
     parser.addVersionOption();
     const QCommandLineOption vaultOption(QStringLiteral("vault"),
@@ -70,6 +70,12 @@ int main(int argc, char **argv) {
     const QCommandLineOption editorOption(QStringLiteral("editor-provider"),
         QStringLiteral("Authoritative synapse-editor executable (development/testing only)."),
         QStringLiteral("path"));
+    const QCommandLineOption docOption(QStringLiteral("doc-provider"),
+        QStringLiteral("Authoritative synapse-doc executable (development/testing only)."),
+        QStringLiteral("path"));
+    const QCommandLineOption chartOption(QStringLiteral("chart-provider"),
+        QStringLiteral("Authoritative synapse-chart executable (development/testing only)."),
+        QStringLiteral("path"));
     const QCommandLineOption testTimeoutOption(QStringLiteral("test-ready-timeout"),
         QStringLiteral("Exit after the initial contracts are validated."),
         QStringLiteral("milliseconds"));
@@ -77,7 +83,7 @@ int main(int argc, char **argv) {
         QStringLiteral("Capture the validated test window before exiting."),
         QStringLiteral("absolute-path"));
     parser.addOptions({vaultOption, noteOption, localeOption, knowledgeOption, editorOption,
-                       testTimeoutOption, testScreenshotOption});
+                       docOption, chartOption, testTimeoutOption, testScreenshotOption});
     parser.addPositionalArgument(QStringLiteral("vault"),
                                  QStringLiteral("Markdown vault directory."),
                                  QStringLiteral("[vault]"));
@@ -99,10 +105,16 @@ int main(int argc, char **argv) {
         ? parser.value(knowledgeOption) : defaultProvider(QStringLiteral("synapse-knowledge")));
     const QString editorProvider = validatedExecutable(parser.isSet(editorOption)
         ? parser.value(editorOption) : defaultProvider(QStringLiteral("synapse-editor")));
-    if (knowledgeProvider.isEmpty() || editorProvider.isEmpty()) {
+    const QString docProvider = validatedExecutable(parser.isSet(docOption)
+        ? parser.value(docOption) : defaultProvider(QStringLiteral("synapse-doc")));
+    const QString chartProvider = validatedExecutable(parser.isSet(chartOption)
+        ? parser.value(chartOption) : defaultProvider(QStringLiteral("synapse-chart")));
+    if (knowledgeProvider.isEmpty() || editorProvider.isEmpty()
+        || docProvider.isEmpty() || chartProvider.isEmpty()) {
         qCritical("synapse-knowledge-gui: authoritative providers are unavailable");
         return 2;
     }
+    qputenv("SYNAPSE_KNOWLEDGE_DOC", docProvider.toUtf8());
 
     int testTimeout = 0;
     if (parser.isSet(testTimeoutOption)) {
@@ -127,7 +139,8 @@ int main(int argc, char **argv) {
         qCritical("synapse-knowledge-gui: translation catalogs are unavailable");
         return 2;
     }
-    KnowledgeSession session(knowledgeProvider, editorProvider);
+    KnowledgeSession session(knowledgeProvider, editorProvider,
+                             docProvider, chartProvider);
     KnowledgeWindow window(&session, &localization);
     window.show();
 

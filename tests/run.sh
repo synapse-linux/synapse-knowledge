@@ -11,7 +11,7 @@ export SYNAPSE_KNOWLEDGE_DOC=$doc_binary
 export SYNAPSE_KNOWLEDGE_CACHE_HOME=$root/cache
 mkdir -m 0700 "$SYNAPSE_KNOWLEDGE_CACHE_HOME"
 
-[[ $($binary --version) == 'synapse-knowledge 0.1.0-alpha.2' ]]
+[[ $($binary --version) == 'synapse-knowledge 0.1.0-alpha.3' ]]
 $binary --help | grep -Fq 'Read-only bounded Markdown vault inventory'
 
 $binary inspect "$fixtures/vault" --format json >"$root/inspect.json"

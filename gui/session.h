@@ -2,6 +2,7 @@
 #ifndef SYNAPSE_KNOWLEDGE_GUI_SESSION_H
 #define SYNAPSE_KNOWLEDGE_GUI_SESSION_H
 
+#include "doc_preview.h"
 #include "models.h"
 
 #include <QByteArray>
@@ -19,6 +20,7 @@ class KnowledgeSession final : public QObject {
 
 public:
     explicit KnowledgeSession(QString knowledgeProvider, QString editorProvider,
+                              QString docProvider, QString chartProvider,
                               QObject *parent = nullptr);
 
     NoteModel *notes();
@@ -36,6 +38,9 @@ public:
     bool canUndo() const;
     bool canRedo() const;
     bool canSave() const;
+    bool canOpenGraph() const;
+    bool previewAvailable() const;
+    const DocumentPreview &preview() const;
 
     void openVault(const QString &path, const QString &initialNote = QString());
     bool openNote(const QString &id, bool discardChanges = false);
@@ -46,6 +51,7 @@ public:
     void save();
     void reload();
     void refreshNotes();
+    void openGraph();
 
 signals:
     void notesChanged();
@@ -55,6 +61,8 @@ signals:
     void initialLoadFinished(bool success);
     void operationFinished(bool success);
     void indexRefreshed(int refreshedNotes, int reusedNotes);
+    void previewChanged();
+    void graphOpened(bool success);
 
 private:
     enum class PlanAction { Replace, Undo, Redo, Save };
@@ -73,6 +81,15 @@ private:
     void loadBacklinks();
     bool parseBacklinks(const QJsonObject &object,
                         QVector<BacklinkModel::Record> *records) const;
+    void requestPreview();
+    void runPendingPreview();
+    bool parsePreview(const QJsonObject &object, const QByteArray &expectedRaw,
+                      const QString &expectedSha, DocumentPreview *preview) const;
+    bool parseGraph(const QJsonObject &object, const QString &scope,
+                    int depth) const;
+    bool parseChartView(const QJsonObject &object) const;
+    bool writeDerivedFile(const QString &name, const QByteArray &content,
+                          QString *pathOut) const;
     bool appendReplaceForDisplay(const QString &text);
     void appendHistoryOperation(PlanAction action);
     void runPlan(PlanAction action);
@@ -94,6 +111,8 @@ private:
 
     QString knowledgeProvider_;
     QString editorProvider_;
+    QString docProvider_;
+    QString chartProvider_;
     QString vaultPath_;
     QString vaultSha256_;
     NoteModel notes_;
@@ -118,7 +137,16 @@ private:
     QString pendingPreferredNote_;
     quint64 loadRevision_ = 0;
     quint64 watchRevision_ = 0;
+    DocumentPreview preview_;
+    bool previewAvailable_ = false;
+    bool previewRunning_ = false;
+    bool previewPending_ = false;
+    bool initialAwaitingPreview_ = false;
+    bool derivedDirectorySafe_ = false;
+    quint64 previewRevision_ = 0;
+    quint64 graphRevision_ = 0;
     QTemporaryDir planDirectory_;
+    QTemporaryDir derivedDirectory_;
 };
 
 #endif

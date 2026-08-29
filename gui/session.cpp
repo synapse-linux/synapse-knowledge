@@ -31,6 +31,9 @@ constexpr int kMaximumSourceBytes = 16 * 1024 * 1024;
 constexpr int kMaximumPlanBytes = 8 * 1024 * 1024;
 constexpr int kMaximumOperations = 4096;
 constexpr int kMaximumJsonOutput = 70 * 1024 * 1024;
+constexpr int kMaximumPreviewBlocks = 65536;
+constexpr int kMaximumPreviewTextBytes = 256 * 1024;
+constexpr int kMaximumGraphBytes = 32 * 1024 * 1024;
 
 bool boundedString(const QJsonObject &object, const QString &key, int maximumBytes,
                    QString *value) {
@@ -76,12 +79,18 @@ bool stringArray(const QJsonValue &value, int maximumCount, int maximumBytes,
 } // namespace
 
 KnowledgeSession::KnowledgeSession(QString knowledgeProvider, QString editorProvider,
+                                   QString docProvider, QString chartProvider,
                                    QObject *parent)
     : QObject(parent), knowledgeProvider_(std::move(knowledgeProvider)),
-      editorProvider_(std::move(editorProvider)), notes_(this), backlinks_(this) {
+      editorProvider_(std::move(editorProvider)), docProvider_(std::move(docProvider)),
+      chartProvider_(std::move(chartProvider)), notes_(this), backlinks_(this) {
+    const QFileDevice::Permissions privateDirectory = QFileDevice::ReadOwner
+        | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
     if (planDirectory_.isValid())
-        QFile::setPermissions(planDirectory_.path(), QFileDevice::ReadOwner
-            | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        QFile::setPermissions(planDirectory_.path(), privateDirectory);
+    if (derivedDirectory_.isValid())
+        derivedDirectorySafe_ = QFile::setPermissions(derivedDirectory_.path(),
+                                                       privateDirectory);
 }
 
 NoteModel *KnowledgeSession::notes() { return &notes_; }
@@ -99,6 +108,12 @@ bool KnowledgeSession::conflicted() const { return conflicted_; }
 bool KnowledgeSession::canUndo() const { return !busy_ && !conflicted_ && undoDepth_ > 0; }
 bool KnowledgeSession::canRedo() const { return !busy_ && !conflicted_ && redoDepth_ > 0; }
 bool KnowledgeSession::canSave() const { return !busy_ && !conflicted_ && dirty_; }
+bool KnowledgeSession::canOpenGraph() const {
+    return !busy_ && !dirty_ && !conflicted_ && !currentNoteId_.isEmpty()
+        && derivedDirectorySafe_;
+}
+bool KnowledgeSession::previewAvailable() const { return previewAvailable_; }
+const DocumentPreview &KnowledgeSession::preview() const { return preview_; }
 
 void KnowledgeSession::runJson(const QString &program, const QStringList &arguments,
                                int outputLimit, int timeoutMs, JsonCallback callback,
@@ -134,6 +149,13 @@ void KnowledgeSession::openVault(const QString &path, const QString &initialNote
     conflicted_ = false;
     ++loadRevision_;
     ++watchRevision_;
+    ++graphRevision_;
+    ++previewRevision_;
+    previewPending_ = false;
+    initialAwaitingPreview_ = false;
+    previewAvailable_ = false;
+    preview_ = DocumentPreview();
+    emit previewChanged();
     setStatus(QStringLiteral("synapse.knowledge.status.loading"));
     emit stateChanged();
     loadNotes(initialNote, true);
@@ -315,14 +337,15 @@ void KnowledgeSession::loadDocument(const QString &id, bool initial) {
         conflicted_ = false;
         backlinks_.replace({});
         setStatus(QStringLiteral("synapse.knowledge.status.ready"));
+        previewAvailable_ = false;
+        preview_ = DocumentPreview();
         emit documentChanged(displayText_);
+        emit previewChanged();
         emit stateChanged();
         loadBacklinks();
+        if (initial && !initialSignalled_) initialAwaitingPreview_ = true;
+        requestPreview();
         startWatcher();
-        if (initial && !initialSignalled_) {
-            initialSignalled_ = true;
-            emit initialLoadFinished(true);
-        }
         emit operationFinished(true);
     });
 }
@@ -427,6 +450,289 @@ bool KnowledgeSession::parseBacklinks(const QJsonObject &object,
     }
     *records = std::move(parsed);
     return true;
+}
+
+bool KnowledgeSession::writeDerivedFile(const QString &name,
+                                        const QByteArray &content,
+                                        QString *pathOut) const {
+    if (!pathOut || !derivedDirectorySafe_ || name.isEmpty()
+        || name.contains(QLatin1Char('/')) || name.contains(QChar::Null)) return false;
+    const QString path = derivedDirectory_.filePath(name);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+        || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        || file.write(content) != content.size()) {
+        file.close();
+        file.remove();
+        return false;
+    }
+    file.close();
+    *pathOut = path;
+    return true;
+}
+
+void KnowledgeSession::requestPreview() {
+    if (currentNoteId_.isEmpty() || currentRaw_.size() > kMaximumSourceBytes) return;
+    ++previewRevision_;
+    previewPending_ = true;
+    if (!previewRunning_) runPendingPreview();
+}
+
+void KnowledgeSession::runPendingPreview() {
+    if (previewRunning_ || !previewPending_ || currentNoteId_.isEmpty()) return;
+    previewPending_ = false;
+    previewRunning_ = true;
+    const quint64 revision = previewRevision_;
+    const QByteArray expectedRaw = currentRaw_;
+    const QString expectedSha = currentSha256_;
+    QString inputPath;
+    if (!writeDerivedFile(QStringLiteral("preview-%1.md").arg(revision),
+                          expectedRaw, &inputPath)) {
+        previewRunning_ = false;
+        previewAvailable_ = false;
+        preview_ = DocumentPreview();
+        setStatus(QStringLiteral("synapse.knowledge.status.preview-error"));
+        emit previewChanged();
+        if (initialAwaitingPreview_ && !initialSignalled_) {
+            initialAwaitingPreview_ = false;
+            initialSignalled_ = true;
+            emit initialLoadFinished(false);
+        }
+        return;
+    }
+    runJson(docProvider_, {QStringLiteral("view"), inputPath,
+            QStringLiteral("--input"), QStringLiteral("markdown"),
+            QStringLiteral("--format"), QStringLiteral("json")},
+            40 * 1024 * 1024, 30000,
+            [this, revision, expectedRaw, expectedSha, inputPath](
+                int exitCode, const QJsonObject &object, const QString &reason) {
+        QFile::remove(inputPath);
+        previewRunning_ = false;
+        if (revision == previewRevision_) {
+            DocumentPreview parsed;
+            const bool valid = reason.isEmpty() && exitCode == 0
+                && parsePreview(object, expectedRaw, expectedSha, &parsed);
+            if (valid) {
+                preview_ = std::move(parsed);
+                previewAvailable_ = true;
+            } else {
+                preview_ = DocumentPreview();
+                previewAvailable_ = false;
+                setStatus(QStringLiteral("synapse.knowledge.status.preview-error"));
+            }
+            emit previewChanged();
+            emit stateChanged();
+            if (initialAwaitingPreview_ && !initialSignalled_) {
+                initialAwaitingPreview_ = false;
+                initialSignalled_ = true;
+                emit initialLoadFinished(valid);
+            }
+        }
+        if (previewPending_)
+            QTimer::singleShot(0, this, [this]() { runPendingPreview(); });
+    }, false);
+}
+
+bool KnowledgeSession::parsePreview(const QJsonObject &object,
+                                    const QByteArray &expectedRaw,
+                                    const QString &expectedSha,
+                                    DocumentPreview *preview) const {
+    if (!preview || !exactKeys(object, {QStringLiteral("schema"),
+            QStringLiteral("format"), QStringLiteral("title"),
+            QStringLiteral("sourceSha256"), QStringLiteral("sourceBytes"),
+            QStringLiteral("warnings"), QStringLiteral("blocks")})) return false;
+    QString schema;
+    QString format;
+    DocumentPreview parsed;
+    qint64 sourceBytes = 0;
+    qint64 warningCount = 0;
+    if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
+        || schema != QStringLiteral("synapse.doc.ast/v1")
+        || !boundedString(object, QStringLiteral("format"), 32, &format)
+        || format != QStringLiteral("markdown")
+        || !boundedString(object, QStringLiteral("title"), kMaximumTitleBytes,
+                          &parsed.title)
+        || !boundedString(object, QStringLiteral("sourceSha256"), 64,
+                          &parsed.sourceSha256)
+        || parsed.sourceSha256 != expectedSha
+        || !boundedInteger(object, QStringLiteral("sourceBytes"), 0,
+                           kMaximumSourceBytes, &sourceBytes)
+        || sourceBytes != expectedRaw.size()
+        || !boundedInteger(object, QStringLiteral("warnings"), 0,
+                           kMaximumPreviewBlocks, &warningCount)
+        || !object.value(QStringLiteral("blocks")).isArray()) return false;
+    const QByteArray observedHash = QCryptographicHash::hash(
+        expectedRaw, QCryptographicHash::Sha256).toHex();
+    if (QString::fromLatin1(observedHash) != expectedSha) return false;
+
+    const QJsonArray blocks = object.value(QStringLiteral("blocks")).toArray();
+    if (blocks.isEmpty() || blocks.size() > kMaximumPreviewBlocks
+        || warningCount > blocks.size()) return false;
+    static const QSet<QString> kinds = {QStringLiteral("heading"),
+        QStringLiteral("paragraph"), QStringLiteral("list-item"),
+        QStringLiteral("code"), QStringLiteral("quote"),
+        QStringLiteral("image"), QStringLiteral("admonition"),
+        QStringLiteral("rule"), QStringLiteral("warning")};
+    parsed.blocks.reserve(blocks.size());
+    int observedWarnings = 0;
+    for (const QJsonValue &value : blocks) {
+        if (!value.isObject()) return false;
+        const QJsonObject item = value.toObject();
+        if (!exactKeys(item, {QStringLiteral("kind"), QStringLiteral("level"),
+                QStringLiteral("text"), QStringLiteral("target"),
+                QStringLiteral("info")})) return false;
+        DocumentPreviewBlock block;
+        qint64 level = 0;
+        if (!boundedString(item, QStringLiteral("kind"), 32, &block.kind)
+            || !kinds.contains(block.kind)
+            || !boundedInteger(item, QStringLiteral("level"), 0, 16, &level)
+            || !boundedString(item, QStringLiteral("text"),
+                              kMaximumPreviewTextBytes, &block.text)
+            || !boundedString(item, QStringLiteral("target"),
+                              kMaximumValueBytes, &block.target)
+            || !boundedString(item, QStringLiteral("info"),
+                              kMaximumValueBytes, &block.info)) return false;
+        block.level = static_cast<int>(level);
+        if ((block.kind == QStringLiteral("heading")
+             && (block.level < 1 || block.level > 6))
+            || (block.kind != QStringLiteral("heading")
+                && block.kind != QStringLiteral("list-item") && block.level != 0))
+            return false;
+        if (block.kind == QStringLiteral("warning")) observedWarnings++;
+        parsed.blocks.append(std::move(block));
+    }
+    if (observedWarnings != warningCount) return false;
+    parsed.sourceBytes = sourceBytes;
+    parsed.warnings = static_cast<int>(warningCount);
+    *preview = std::move(parsed);
+    return true;
+}
+
+bool KnowledgeSession::parseGraph(const QJsonObject &object, const QString &scope,
+                                  int depth) const {
+    if (!exactKeys(object, {QStringLiteral("schema"), QStringLiteral("vaultSha256"),
+            QStringLiteral("scope"), QStringLiteral("depth"),
+            QStringLiteral("summary"), QStringLiteral("nodes"),
+            QStringLiteral("edges"), QStringLiteral("unresolved")})) return false;
+    QString schema;
+    QString vaultSha;
+    QString returnedScope;
+    qint64 returnedDepth = 0;
+    if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
+        || schema != QStringLiteral("synapse.knowledge.graph/v1")
+        || !boundedString(object, QStringLiteral("vaultSha256"), 64, &vaultSha)
+        || vaultSha != vaultSha256_
+        || !boundedString(object, QStringLiteral("scope"), kMaximumPathBytes - 1,
+                          &returnedScope)
+        || returnedScope != scope
+        || !boundedInteger(object, QStringLiteral("depth"), 0, 8, &returnedDepth)
+        || returnedDepth != depth
+        || !object.value(QStringLiteral("summary")).isObject()
+        || !object.value(QStringLiteral("nodes")).isArray()
+        || !object.value(QStringLiteral("edges")).isArray()
+        || !object.value(QStringLiteral("unresolved")).isArray()) return false;
+    const QJsonObject summary = object.value(QStringLiteral("summary")).toObject();
+    if (!exactKeys(summary, {QStringLiteral("nodes"), QStringLiteral("edges"),
+            QStringLiteral("edgeOccurrences"), QStringLiteral("unresolved")})) return false;
+    qint64 nodes = 0;
+    qint64 edges = 0;
+    qint64 occurrences = 0;
+    qint64 unresolved = 0;
+    if (!boundedInteger(summary, QStringLiteral("nodes"), 1, 4096, &nodes)
+        || !boundedInteger(summary, QStringLiteral("edges"), 0,
+                           kMaximumReferences, &edges)
+        || !boundedInteger(summary, QStringLiteral("edgeOccurrences"), 0,
+                           kMaximumReferences, &occurrences)
+        || occurrences < edges
+        || !boundedInteger(summary, QStringLiteral("unresolved"), 0,
+                           kMaximumReferences, &unresolved)) return false;
+    const QJsonArray nodeValues = object.value(QStringLiteral("nodes")).toArray();
+    const QJsonArray edgeValues = object.value(QStringLiteral("edges")).toArray();
+    const QJsonArray unresolvedValues = object.value(QStringLiteral("unresolved")).toArray();
+    if (nodeValues.size() != nodes || edgeValues.size() != edges
+        || unresolvedValues.size() != unresolved) return false;
+    bool foundScope = false;
+    for (const QJsonValue &value : nodeValues) {
+        if (!value.isObject()) return false;
+        QString id;
+        if (!boundedString(value.toObject(), QStringLiteral("id"),
+                           kMaximumPathBytes - 1, &id)
+            || !validRelativeId(id)) return false;
+        if (id == scope) foundScope = true;
+    }
+    return foundScope;
+}
+
+bool KnowledgeSession::parseChartView(const QJsonObject &object) const {
+    if (!exactKeys(object, {QStringLiteral("schema"), QStringLiteral("kind"),
+            QStringLiteral("view"), QStringLiteral("bytes"),
+            QStringLiteral("sha256"), QStringLiteral("opened")})) return false;
+    QString schema;
+    QString kind;
+    QString view;
+    QString sha;
+    qint64 bytes = 0;
+    return boundedString(object, QStringLiteral("schema"), 96, &schema)
+        && schema == QStringLiteral("synapse.chart.view/v1")
+        && boundedString(object, QStringLiteral("kind"), 32, &kind)
+        && kind == QStringLiteral("knowledge-graph")
+        && boundedString(object, QStringLiteral("view"), 32, &view)
+        && view == QStringLiteral("global")
+        && boundedInteger(object, QStringLiteral("bytes"), 1,
+                          kMaximumGraphBytes, &bytes)
+        && boundedString(object, QStringLiteral("sha256"), 64, &sha)
+        && validSha256(sha)
+        && object.value(QStringLiteral("opened")).isBool()
+        && object.value(QStringLiteral("opened")).toBool();
+}
+
+void KnowledgeSession::openGraph() {
+    if (!canOpenGraph()) return;
+    const int depth = 2;
+    const QString scope = currentNoteId_;
+    const quint64 revision = ++graphRevision_;
+    setStatus(QStringLiteral("synapse.knowledge.status.graph-building"));
+    runJson(knowledgeProvider_, {QStringLiteral("graph"), vaultPath_,
+            QStringLiteral("--scope"), scope, QStringLiteral("--depth"),
+            QString::number(depth), QStringLiteral("--allow-invalid"),
+            QStringLiteral("--format"), QStringLiteral("json")},
+            kMaximumJsonOutput, 120000,
+            [this, revision, scope](int exitCode, const QJsonObject &object,
+                                    const QString &reason) {
+        if (revision != graphRevision_) return;
+        if (!reason.isEmpty() || exitCode != 0 || !parseGraph(object, scope, depth)) {
+            setStatus(QStringLiteral("synapse.knowledge.status.graph-error"));
+            emit graphOpened(false);
+            return;
+        }
+        QByteArray graph = QJsonDocument(object).toJson(QJsonDocument::Compact);
+        if (graph.isEmpty() || graph.size() > kMaximumGraphBytes) {
+            setStatus(QStringLiteral("synapse.knowledge.status.graph-error"));
+            emit graphOpened(false);
+            return;
+        }
+        QString graphPath;
+        if (!writeDerivedFile(QStringLiteral("graph-%1.json").arg(revision),
+                              graph, &graphPath)) {
+            setStatus(QStringLiteral("synapse.knowledge.status.graph-error"));
+            emit graphOpened(false);
+            return;
+        }
+        runJson(chartProvider_, {QStringLiteral("view"), graphPath,
+                QStringLiteral("--format"), QStringLiteral("json")},
+                1024 * 1024, 30000,
+                [this, revision, graphPath](int chartExit,
+                                            const QJsonObject &receipt,
+                                            const QString &chartReason) {
+            QFile::remove(graphPath);
+            if (revision != graphRevision_) return;
+            const bool valid = chartReason.isEmpty() && chartExit == 0
+                && parseChartView(receipt);
+            setStatus(valid ? QStringLiteral("synapse.knowledge.status.graph-opened")
+                            : QStringLiteral("synapse.knowledge.status.graph-error"));
+            emit graphOpened(valid);
+        });
+    });
 }
 
 void KnowledgeSession::stageDisplayText(const QString &text) {
@@ -592,6 +898,7 @@ void KnowledgeSession::runPlan(PlanAction action) {
         }
         emit documentChanged(displayText_);
         emit stateChanged();
+        requestPreview();
         emit operationFinished(true);
     });
 }

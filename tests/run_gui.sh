@@ -5,6 +5,7 @@ gui=${1:?GUI binary required}
 knowledge=${2:?Knowledge provider required}
 editor=${3:?Editor provider required}
 doc=${4:?Doc provider required}
+chart=${5:?Chart provider required}
 project=$(cd "$(dirname "$0")/.." && pwd)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
@@ -22,13 +23,14 @@ LC_ALL=it_IT.UTF-8 "$gui" --help >"$root/help-it"
 LC_ALL=ar_EG.UTF-8 "$gui" --help >"$root/help-ar"
 cmp "$root/help-c" "$root/help-it"
 cmp "$root/help-c" "$root/help-ar"
-[[ $(LC_ALL=ar_EG.UTF-8 "$gui" --version) == 'synapse-knowledge-gui 0.1.0-alpha.2' ]]
+[[ $(LC_ALL=ar_EG.UTF-8 "$gui" --version) == 'synapse-knowledge-gui 0.1.0-alpha.3' ]]
 
 before=$(find "$root/vault" -type f -name '*.md' -print0 | sort -z \
   | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 for locale in en_US ar unknown_LOCALE; do
   "$gui" --vault "$root/vault" --note Home.md \
     --knowledge-provider "$knowledge" --editor-provider "$editor" \
+    --doc-provider "$doc" --chart-provider "$chart" \
     --locale "$locale" --test-ready-timeout 15000 \
     --test-screenshot "$root/$locale.png"
   python - "$root/$locale.png" <<'PY'
@@ -39,6 +41,7 @@ PY
 done
 LC_ALL=it_IT.UTF-8 "$gui" --vault "$root/vault" --note Home.md \
   --knowledge-provider "$knowledge" --editor-provider "$editor" \
+  --doc-provider "$doc" --chart-provider "$chart" \
   --test-ready-timeout 15000 >/dev/null
 
 after=$(find "$root/vault" -type f -name '*.md' -print0 | sort -z \
@@ -58,7 +61,8 @@ chmod 0700 "$root/slow-provider"
 export SYNAPSE_SLOW_PID=$root/slow.pid
 set +e
 "$gui" --vault "$root/vault" --knowledge-provider "$root/slow-provider" \
-  --editor-provider "$editor" --test-ready-timeout 500 >/dev/null 2>&1
+  --editor-provider "$editor" --doc-provider "$doc" --chart-provider "$chart" \
+  --test-ready-timeout 500 >/dev/null 2>&1
 status=$?
 set -e
 [[ $status == 4 ]]

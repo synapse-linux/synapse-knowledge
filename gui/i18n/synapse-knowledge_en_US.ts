@@ -8,10 +8,14 @@
   <message id="synapse.knowledge.search.placeholder"><source>Filter notes</source><translation>Filter notes</translation></message>
   <message id="synapse.knowledge.backlinks.label"><source>Backlinks</source><translation>Backlinks</translation></message>
   <message id="synapse.knowledge.source.label"><source>Markdown source</source><translation>Markdown source</translation></message>
+  <message id="synapse.knowledge.preview.label"><source>Rendered preview</source><translation>Rendered preview</translation></message>
+  <message id="synapse.knowledge.preview.loading"><source>Rendering the saved or Editor-approved source…</source><translation>Rendering the saved or Editor-approved source…</translation></message>
+  <message id="synapse.knowledge.preview.unavailable"><source>Synapse Doc could not render this source safely.</source><translation>Synapse Doc could not render this source safely.</translation></message>
   <message id="synapse.knowledge.action.save"><source>Save</source><translation>Save</translation></message>
   <message id="synapse.knowledge.action.undo"><source>Undo</source><translation>Undo</translation></message>
   <message id="synapse.knowledge.action.redo"><source>Redo</source><translation>Redo</translation></message>
   <message id="synapse.knowledge.action.reload"><source>Reload</source><translation>Reload</translation></message>
+  <message id="synapse.knowledge.action.graph"><source>Open local graph</source><translation>Open local graph</translation></message>
   <message id="synapse.knowledge.action.discard"><source>Discard</source><translation>Discard</translation></message>
   <message id="synapse.knowledge.action.cancel"><source>Cancel</source><translation>Cancel</translation></message>
   <message id="synapse.knowledge.locale.label"><source>Language</source><translation>Language</translation></message>
@@ -29,6 +33,10 @@
   <message id="synapse.knowledge.status.editor-contract-error"><source>The Editor provider returned an incompatible contract.</source><translation>The Editor provider returned an incompatible contract.</translation></message>
   <message id="synapse.knowledge.status.source-stale"><source>The note inventory is stale. Reload the vault.</source><translation>The note inventory is stale. Reload the vault.</translation></message>
   <message id="synapse.knowledge.status.backlinks-error"><source>Backlinks are temporarily unavailable.</source><translation>Backlinks are temporarily unavailable.</translation></message>
+  <message id="synapse.knowledge.status.preview-error"><source>Synapse Doc preview is unavailable for this source.</source><translation>Synapse Doc preview is unavailable for this source.</translation></message>
+  <message id="synapse.knowledge.status.graph-building"><source>Building a bounded local knowledge graph…</source><translation>Building a bounded local knowledge graph…</translation></message>
+  <message id="synapse.knowledge.status.graph-opened"><source>Interactive graph opened through Synapse Chart</source><translation>Interactive graph opened through Synapse Chart</translation></message>
+  <message id="synapse.knowledge.status.graph-error"><source>Synapse Chart could not open the bounded local graph.</source><translation>Synapse Chart could not open the bounded local graph.</translation></message>
   <message id="synapse.knowledge.status.edit-rejected"><source>The edit exceeds a safety bound or splits source encoding.</source><translation>The edit exceeds a safety bound or splits source encoding.</translation></message>
   <message id="synapse.knowledge.status.save-failed"><source>The source was not published.</source><translation>The source was not published.</translation></message>
   <message id="synapse.knowledge.status.index-error"><source>The note was saved, but the disposable index could not refresh.</source><translation>The note was saved, but the disposable index could not refresh.</translation></message>

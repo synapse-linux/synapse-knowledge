@@ -22,6 +22,8 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
+#include <QTabWidget>
+#include <QTextBrowser>
 #include <QTextCursor>
 #include <QTimer>
 #include <QToolBar>
@@ -65,10 +67,13 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     undoAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_ArrowBack), QString());
     redoAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_ArrowForward), QString());
     reloadAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_BrowserReload), QString());
+    graphAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),
+                                      QString());
     saveAction_->setObjectName(QStringLiteral("saveAction"));
     undoAction_->setObjectName(QStringLiteral("undoAction"));
     redoAction_->setObjectName(QStringLiteral("redoAction"));
     reloadAction_->setObjectName(QStringLiteral("reloadAction"));
+    graphAction_->setObjectName(QStringLiteral("graphAction"));
     saveAction_->setShortcut(QKeySequence::Save);
     undoAction_->setShortcut(QKeySequence::Undo);
     redoAction_->setShortcut(QKeySequence::Redo);
@@ -115,12 +120,24 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     banner_->setStyleSheet(QStringLiteral(
         "QLabel { background: #503331; color: #fff1e8; padding: 8px; border-radius: 5px; }"));
     banner_->hide();
-    editor_ = new QPlainTextEdit(right);
+    documentTabs_ = new QTabWidget(right);
+    documentTabs_->setObjectName(QStringLiteral("documentTabs"));
+    editor_ = new QPlainTextEdit(documentTabs_);
     editor_->setObjectName(QStringLiteral("sourceEditor"));
     editor_->setUndoRedoEnabled(false);
     editor_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     editor_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     editor_->setTabStopDistance(editor_->fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 4);
+    preview_ = new QTextBrowser(documentTabs_);
+    preview_->setObjectName(QStringLiteral("documentPreview"));
+    preview_->setOpenLinks(false);
+    preview_->setOpenExternalLinks(false);
+    preview_->setReadOnly(true);
+    preview_->setTextInteractionFlags(Qt::TextSelectableByKeyboard
+                                      | Qt::TextSelectableByMouse);
+    documentTabs_->addTab(editor_, QString());
+    documentTabs_->addTab(preview_, QString());
+    documentTabs_->setCurrentWidget(preview_);
     backlinksLabel_ = new QLabel(right);
     backlinks_ = new QListView(right);
     backlinks_->setModel(session_->backlinks());
@@ -129,7 +146,7 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     backlinksLabel_->setBuddy(backlinks_);
     rightLayout->addWidget(documentLabel_);
     rightLayout->addWidget(banner_);
-    rightLayout->addWidget(editor_, 1);
+    rightLayout->addWidget(documentTabs_, 1);
     rightLayout->addWidget(backlinksLabel_);
     rightLayout->addWidget(backlinks_);
 
@@ -195,10 +212,13 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
             session_->reload();
         }
     });
+    connect(graphAction_, &QAction::triggered, session_, &KnowledgeSession::openGraph);
     connect(session_, &KnowledgeSession::documentChanged,
             this, &KnowledgeWindow::updateDocument);
     connect(session_, &KnowledgeSession::stateChanged,
             this, &KnowledgeWindow::updateState);
+    connect(session_, &KnowledgeSession::previewChanged,
+            this, &KnowledgeWindow::updatePreview);
     connect(session_, &KnowledgeSession::statusChanged,
             this, &KnowledgeWindow::updateStatus);
     connect(session_, &KnowledgeSession::operationFinished, this, [this](bool success) {
@@ -226,6 +246,7 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     const int localeIndex = localeBox_->findText(localization_->currentLocale());
     if (localeIndex >= 0) localeBox_->setCurrentIndex(localeIndex);
     retranslate();
+    updatePreview();
     updateState();
 }
 
@@ -283,6 +304,21 @@ void KnowledgeWindow::updateDocument(const QString &text) {
     updateState();
 }
 
+void KnowledgeWindow::updatePreview() {
+    if (session_->previewAvailable()) {
+        renderDocumentPreview(session_->preview(), preview_->document());
+    } else if (session_->currentNoteId().isEmpty()) {
+        preview_->clear();
+    } else if (session_->statusMessageId()
+               == QStringLiteral("synapse.knowledge.status.preview-error")) {
+        preview_->setPlainText(localization_->text(
+            "synapse.knowledge.preview.unavailable"));
+    } else {
+        preview_->setPlainText(localization_->text(
+            "synapse.knowledge.preview.loading"));
+    }
+}
+
 void KnowledgeWindow::updateState() {
     editor_->setReadOnly(session_->busy() || session_->conflicted()
                          || session_->currentNoteId().isEmpty());
@@ -292,6 +328,7 @@ void KnowledgeWindow::updateState() {
     undoAction_->setEnabled(!pending && session_->canUndo());
     redoAction_->setEnabled(!pending && session_->canRedo());
     reloadAction_->setEnabled(!session_->busy() && !session_->currentNoteId().isEmpty());
+    graphAction_->setEnabled(session_->canOpenGraph() && !pending);
     search_->setEnabled(!session_->busy());
     notes_->setEnabled(!session_->busy());
     documentLabel_->setText(session_->currentNoteId().isEmpty()
@@ -325,16 +362,22 @@ void KnowledgeWindow::retranslate() {
     undoAction_->setText(localization_->text("synapse.knowledge.action.undo"));
     redoAction_->setText(localization_->text("synapse.knowledge.action.redo"));
     reloadAction_->setText(localization_->text("synapse.knowledge.action.reload"));
+    graphAction_->setText(localization_->text("synapse.knowledge.action.graph"));
+    documentTabs_->setTabText(0, localization_->text("synapse.knowledge.source.label"));
+    documentTabs_->setTabText(1, localization_->text("synapse.knowledge.preview.label"));
     localeLabel_->setText(localization_->text("synapse.knowledge.locale.label")
                           + QStringLiteral(": "));
     localeLabel_->setBuddy(localeBox_);
     notes_->setAccessibleName(localization_->text("synapse.knowledge.notes.label"));
     search_->setAccessibleName(localization_->text("synapse.knowledge.search.placeholder"));
     editor_->setAccessibleName(localization_->text("synapse.knowledge.source.label"));
+    preview_->setAccessibleName(localization_->text("synapse.knowledge.preview.label"));
+    graphAction_->setToolTip(localization_->text("synapse.knowledge.action.graph"));
     backlinks_->setAccessibleName(localization_->text("synapse.knowledge.backlinks.label"));
     localeBox_->setAccessibleName(localization_->text("synapse.knowledge.locale.label"));
     const QLocale locale(localization_->currentLocale());
     setLayoutDirection(locale.textDirection() == Qt::RightToLeft
                        ? Qt::RightToLeft : Qt::LeftToRight);
+    updatePreview();
     updateState();
 }
