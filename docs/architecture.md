@@ -25,8 +25,17 @@ Directory traversal uses descriptor-relative inspection with
 `AT_SYMLINK_NOFOLLOW` and `O_NOFOLLOW`. Control directories are not entered.
 Synapse Doc runs as an unprivileged child through a direct argument vector;
 stdout is nonblocking, capped and timeout-bound, while stderr is discarded.
-Unknown schema majors or malformed values fail the entire scan rather than
-creating an apparently complete graph.
+Unknown schema majors or malformed values fail the entire scan by default.
+With explicit `--allow-invalid`, a rejected file remains a hashed typed
+`status=invalid` note with no inferred metadata or links; the summary exposes the
+invalid count. This recovery mode never presents the resulting graph as fully
+parsed.
+
+Graph projection is independently bounded from vault inventory. A global graph
+may contain at most 4,096 notes. Larger vaults remain inspectable and expose
+local graphs selected by a unique note query and an undirected neighbor depth of
+0 through 8. Scope expansion scans typed resolved references level by level and
+fails rather than truncating when the renderer bound would be exceeded.
 
 Resolution is deliberately deterministic and narrower than Obsidian. Exact
 case-sensitive paths win. Markdown links resolve relative to their source note.

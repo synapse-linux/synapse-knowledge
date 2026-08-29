@@ -15,20 +15,23 @@ $binary --help | grep -Fq 'Read-only bounded Markdown vault inventory'
 $binary inspect "$fixtures/vault" --format json >"$root/inspect.json"
 $binary graph "$fixtures/vault" --format json >"$root/graph-a.json"
 $binary graph "$fixtures/vault" --format json >"$root/graph-b.json"
+$binary graph "$fixtures/vault" --scope Home --depth 1 --format json >"$root/graph-home.json"
+$binary graph "$fixtures/vault" --scope Home --depth 0 --format json >"$root/graph-home-zero.json"
 cmp "$root/graph-a.json" "$root/graph-b.json"
 $binary backlinks "$fixtures/vault" Home --format json >"$root/backlinks-home.json"
 $binary backlinks "$fixtures/vault" System --format json >"$root/backlinks-system.json"
 $binary inspect "$fixtures/vault" >"$root/inspect.txt"
 $binary graph "$fixtures/vault" >"$root/graph.txt"
 $binary backlinks "$fixtures/vault" Home >"$root/backlinks.txt"
-grep -Fxq 'Knowledge vault: 5 notes, 9 references, 1 missing, 1 ambiguous' "$root/inspect.txt"
-grep -Fxq 'Knowledge graph: 5 nodes, 5 resolved edge occurrences' "$root/graph.txt"
+grep -Fxq 'Knowledge vault: 5 notes, 9 references, 1 missing, 1 ambiguous, 0 invalid' "$root/inspect.txt"
+grep -Eq '^Knowledge graph: [0-9]+ bytes, scope global, depth 0$' "$root/graph.txt"
 grep -Fxq 'Backlinks for Home.md: 2' "$root/backlinks.txt"
 
 python - "$fixtures/vault" "$root/inspect.json" "$root/graph-a.json" \
+         "$root/graph-home.json" "$root/graph-home-zero.json" \
          "$root/backlinks-home.json" "$root/backlinks-system.json" <<'PY'
 import json,os,sys
-vault,inspect_path,graph_path,home_path,system_path=sys.argv[1:]
+vault,inspect_path,graph_path,scoped_path,zero_path,home_path,system_path=sys.argv[1:]
 inspect=json.load(open(inspect_path))
 assert set(inspect)=={'schema','vaultSha256','summary'}
 assert inspect['schema']=='synapse.knowledge.inspect/v1'
@@ -36,15 +39,17 @@ assert len(inspect['vaultSha256'])==64
 assert inspect['summary']=={
  'notes':5,'sourceBytes':644,'references':9,'resolved':5,'self':0,
  'missing':1,'ambiguous':1,'external':1,'attachments':1,
- 'metadataValues':5,'skippedSymlinks':0,'skippedControlDirectories':1}
+ 'metadataValues':5,'invalidNotes':0,'skippedSymlinks':0,'skippedControlDirectories':1}
 graph=json.load(open(graph_path))
-assert set(graph)=={'schema','vaultSha256','summary','nodes','edges','unresolved'}
+assert set(graph)=={'schema','vaultSha256','scope','depth','summary','nodes','edges','unresolved'}
 assert graph['schema']=='synapse.knowledge.graph/v1'
 assert graph['vaultSha256']==inspect['vaultSha256']
+assert graph['scope']=='' and graph['depth']==0
 assert graph['summary']=={'nodes':5,'edges':4,'edgeOccurrences':5,'unresolved':2}
 assert [n['id'] for n in graph['nodes']]==[
  'Architecture.md','Home.md','docs/Guide.md','folder/Shared.md','other/Shared.md']
-assert all(set(n)=={'id','title','sourceSha256','sourceBytes','aliases','tags'} for n in graph['nodes'])
+assert all(set(n)=={'id','title','sourceSha256','sourceBytes','status','aliases','tags'} for n in graph['nodes'])
+assert all(n['status']=='parsed' for n in graph['nodes'])
 architecture=graph['nodes'][0]; home=graph['nodes'][1]
 assert architecture['aliases']==['System'] and architecture['tags']==['architecture']
 assert home['title']=='Knowledge Home' and home['aliases']==['Start']
@@ -60,6 +65,12 @@ assert graph['unresolved'][0]['candidates']==['folder/Shared.md','other/Shared.m
 serialized=open(graph_path,encoding='utf-8').read()
 assert os.path.realpath(vault) not in serialized
 assert '.obsidian' not in serialized and 'Hidden.md' not in serialized
+scoped=json.load(open(scoped_path)); zero=json.load(open(zero_path))
+assert scoped['scope']=='Home.md' and scoped['depth']==1
+assert scoped['summary']=={'nodes':3,'edges':4,'edgeOccurrences':5,'unresolved':2}
+assert [x['id'] for x in scoped['nodes']]==['Architecture.md','Home.md','docs/Guide.md']
+assert zero['scope']=='Home.md' and zero['depth']==0
+assert zero['summary']=={'nodes':1,'edges':0,'edgeOccurrences':0,'unresolved':2}
 home_links=json.load(open(home_path))
 assert home_links['schema']=='synapse.knowledge.backlinks/v1'
 assert home_links['note']=='Home.md' and home_links['count']==2
@@ -95,6 +106,12 @@ j=json.load(sys.stdin); assert j["summary"]["notes"]==6
 [[ ! -e PWNED && ! -e "$root/PWNED" && ! -e "$root/vault/PWNED" ]]
 
 # Ambiguous and absent interactive queries fail closed.
+if $binary graph "$fixtures/vault" --scope Shared --depth 1 >/dev/null 2>&1; then
+  echo 'accepted ambiguous graph scope' >&2; exit 1
+fi
+if $binary graph "$fixtures/vault" --scope Home --depth 9 >/dev/null 2>&1; then
+  echo 'accepted graph depth beyond bound' >&2; exit 1
+fi
 if $binary backlinks "$fixtures/vault" Shared >/dev/null 2>&1; then
   echo 'accepted ambiguous note query' >&2; exit 1
 fi
@@ -124,6 +141,17 @@ printf '%s\n' '[[unclosed' >"$root/bad-vault/Bad.md"
 if $binary inspect "$root/bad-vault" >/dev/null 2>&1; then
   echo 'accepted incomplete Markdown knowledge syntax' >&2; exit 1
 fi
+$binary inspect "$root/bad-vault" --allow-invalid --format json | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["summary"]["notes"]==6 and j["summary"]["invalidNotes"]==1
+'
+$binary graph "$root/bad-vault" --allow-invalid --format json | python -c '
+import json,sys
+j=json.load(sys.stdin)
+invalid=[n for n in j["nodes"] if n["status"]=="invalid"]
+assert len(invalid)==1 and invalid[0]["id"]=="Bad.md"
+'
 
 # Empty and non-directory vaults fail explicitly.
 mkdir "$root/empty"

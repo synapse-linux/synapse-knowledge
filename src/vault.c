@@ -17,6 +17,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <synapse/core.h>
+
 static void set_error(char *error, size_t size, const char *format, ...) {
     if (!error || size == 0) return;
     va_list arguments;
@@ -182,7 +184,7 @@ static int add_note_path(sk_vault *vault, const char *relative, const struct sta
     }
     if (grow_array((void **)&vault->notes, &vault->note_capacity, vault->note_count,
                    sizeof(*vault->notes), SK_MAX_NOTES) != 0) {
-        set_error(error, error_size, "vault exceeds 4096 Markdown notes");
+        set_error(error, error_size, "vault exceeds 32768 Markdown notes");
         return -1;
     }
     sk_note note = {0};
@@ -495,7 +497,7 @@ static int parse_note_contract(sk_vault *vault, size_t note_index, const char *d
     if (metadata_count > SK_MAX_VALUES
         || vault->metadata_value_count > SK_MAX_VALUES - metadata_count) {
         json_object_put(root);
-        set_error(error, error_size, "vault exceeds 65536 alias and tag values");
+        set_error(error, error_size, "vault exceeds 262144 alias and tag values");
         return -1;
     }
     vault->metadata_value_count += metadata_count;
@@ -508,6 +510,7 @@ static int parse_note_contract(sk_vault *vault, size_t note_index, const char *d
             return -1;
         }
     }
+    vault->notes[note_index].parsed = 1;
     json_object_put(root);
     return 0;
 }
@@ -530,7 +533,61 @@ static const char *doc_binary(char *error, size_t error_size) {
     return value;
 }
 
-static int load_note_contracts(sk_vault *vault, char *error, size_t error_size) {
+static int hash_note_source(sk_note *note, char *error, size_t error_size) {
+    size_t size = 0;
+    char *data = synapse_read_file(note->absolute_path, SK_TOTAL_SOURCE_LIMIT, &size);
+    if (!data || size != note->source_bytes) {
+        free(data);
+        set_error(error, error_size, "invalid note changed while indexing");
+        return -1;
+    }
+    EVP_MD_CTX *context = EVP_MD_CTX_new();
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_size = 0;
+    int valid = context && EVP_DigestInit_ex(context, EVP_sha256(), NULL) == 1
+                && EVP_DigestUpdate(context, data, size) == 1
+                && EVP_DigestFinal_ex(context, digest, &digest_size) == 1;
+    if (context) EVP_MD_CTX_free(context);
+    free(data);
+    if (!valid || digest_size != 32U) {
+        set_error(error, error_size, "cannot hash invalid note");
+        return -1;
+    }
+    for (unsigned i = 0; i < digest_size; i++)
+        (void)snprintf(note->source_sha256 + i * 2U, 3U, "%02x", digest[i]);
+    note->source_sha256[64] = '\0';
+    return 0;
+}
+
+static void discard_references(sk_vault *vault, size_t first) {
+    for (size_t i = first; i < vault->reference_count; i++) {
+        sk_reference *reference = &vault->references[i];
+        free(reference->target); free(reference->heading); free(reference->block);
+        free(reference->label); free(reference->candidates);
+        memset(reference, 0, sizeof(*reference));
+    }
+    vault->reference_count = first;
+}
+
+static int mark_note_invalid(sk_vault *vault, size_t note_index, size_t reference_start,
+                             size_t metadata_before, char *error, size_t error_size) {
+    sk_note *note = &vault->notes[note_index];
+    discard_references(vault, reference_start);
+    for (size_t i = 0; i < note->alias_count; i++) free(note->aliases[i]);
+    for (size_t i = 0; i < note->tag_count; i++) free(note->tags[i]);
+    free(note->aliases); free(note->tags); free(note->title);
+    note->aliases = NULL; note->alias_count = note->alias_capacity = 0;
+    note->tags = NULL; note->tag_count = note->tag_capacity = 0;
+    note->title = fallback_title(note->id);
+    note->parsed = 0;
+    vault->metadata_value_count = metadata_before;
+    if (!note->title || hash_note_source(note, error, error_size) != 0) return -1;
+    vault->invalid_note_count++;
+    return 0;
+}
+
+static int load_note_contracts(sk_vault *vault, int allow_invalid,
+                               char *error, size_t error_size) {
     const char *binary = doc_binary(error, error_size);
     if (!binary) return -1;
     for (size_t i = 0; i < vault->note_count; i++) {
@@ -541,8 +598,13 @@ static int load_note_contracts(sk_vault *vault, char *error, size_t error_size) 
         char *output = NULL;
         size_t size = 0;
         char detail[256] = {0};
+        size_t reference_start = vault->reference_count;
+        size_t metadata_before = vault->metadata_value_count;
         if (sk_run_capture(arguments, &output, &size, SK_CHILD_TIMEOUT_MS,
                            detail, sizeof(detail)) != 0) {
+            if (allow_invalid
+                && mark_note_invalid(vault, i, reference_start, metadata_before,
+                                     detail, sizeof(detail)) == 0) continue;
             set_error(error, error_size, "cannot parse %s: %s", vault->notes[i].id,
                       detail[0] ? detail : "Synapse Doc failed");
             return -1;
@@ -550,6 +612,9 @@ static int load_note_contracts(sk_vault *vault, char *error, size_t error_size) 
         int result = parse_note_contract(vault, i, output, size, detail, sizeof(detail));
         free(output);
         if (result != 0) {
+            if (allow_invalid
+                && mark_note_invalid(vault, i, reference_start, metadata_before,
+                                     detail, sizeof(detail)) == 0) continue;
             set_error(error, error_size, "cannot parse %s: %s", vault->notes[i].id,
                       detail[0] ? detail : "invalid Synapse Doc contract");
             return -1;
@@ -588,7 +653,8 @@ static int hash_vault(sk_vault *vault, char *error, size_t error_size) {
     return 0;
 }
 
-int sk_vault_load(const char *root, sk_vault *vault, char *error, size_t error_size) {
+int sk_vault_load(const char *root, int allow_invalid, sk_vault *vault,
+                  char *error, size_t error_size) {
     if (!root || !vault || strlen(root) > SK_PATH_LIMIT) {
         set_error(error, error_size, "vault path is missing or exceeds bound");
         return -1;
@@ -619,7 +685,7 @@ int sk_vault_load(const char *root, sk_vault *vault, char *error, size_t error_s
         return -1;
     }
     qsort(vault->notes, vault->note_count, sizeof(*vault->notes), note_compare);
-    if (load_note_contracts(vault, error, error_size) != 0
+    if (load_note_contracts(vault, allow_invalid, error, error_size) != 0
         || sk_resolve_all(vault, error, error_size) != 0
         || hash_vault(vault, error, error_size) != 0) {
         sk_vault_free(vault);
