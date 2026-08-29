@@ -673,6 +673,118 @@ int sk_doc_identity(char output[SK_DOC_IDENTITY_LIMIT + 1U],
     return 0;
 }
 
+static int source_sha256(const char *data, size_t size,
+                         char output[SK_HASH_HEX_SIZE]) {
+    EVP_MD_CTX *context = EVP_MD_CTX_new();
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_size = 0;
+    int valid = context && EVP_DigestInit_ex(context, EVP_sha256(), NULL) == 1
+                && EVP_DigestUpdate(context, data, size) == 1
+                && EVP_DigestFinal_ex(context, digest, &digest_size) == 1;
+    if (context) EVP_MD_CTX_free(context);
+    if (!valid || digest_size != 32U) return -1;
+    for (unsigned i = 0; i < digest_size; i++)
+        (void)snprintf(output + i * 2U, 3U, "%02x", digest[i]);
+    output[64] = '\0';
+    return 0;
+}
+
+int sk_note_read_source(const sk_vault *vault, size_t note_index,
+                        char **data_out, size_t *size_out,
+                        char *error, size_t error_size) {
+    if (!vault || !vault->root || note_index >= vault->note_count
+        || !data_out || !size_out) {
+        set_error(error, error_size, "invalid authoritative source request");
+        return -1;
+    }
+    *data_out = NULL;
+    *size_out = 0;
+    const sk_note *note = &vault->notes[note_index];
+    char *relative = bounded_copy(note->id, SK_PATH_LIMIT);
+    int descriptor = open(vault->root,
+                          O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (!relative || descriptor < 0) {
+        free(relative);
+        if (descriptor >= 0) close(descriptor);
+        set_error(error, error_size, "cannot open authoritative vault source");
+        return -1;
+    }
+    char *save = NULL;
+    char *component = strtok_r(relative, "/", &save);
+    if (!component) {
+        free(relative); close(descriptor);
+        set_error(error, error_size, "authoritative note identity is invalid");
+        return -1;
+    }
+    for (;;) {
+        char *next = strtok_r(NULL, "/", &save);
+        int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW;
+        if (next) flags |= O_DIRECTORY;
+        int child = openat(descriptor, component, flags);
+        close(descriptor);
+        descriptor = child;
+        if (descriptor < 0) {
+            free(relative);
+            set_error(error, error_size, "cannot reopen authoritative note source");
+            return -1;
+        }
+        if (!next) break;
+        component = next;
+    }
+    free(relative);
+
+    struct stat before;
+    if (fstat(descriptor, &before) != 0 || !S_ISREG(before.st_mode)
+        || before.st_size < 0 || (uint64_t)before.st_size != note->source_bytes) {
+        close(descriptor);
+        set_error(error, error_size, "authoritative note changed before reading");
+        return -1;
+    }
+    if (note->source_bytes > SIZE_MAX - 1U) {
+        close(descriptor); errno = EOVERFLOW;
+        set_error(error, error_size, "authoritative note exceeds memory bound");
+        return -1;
+    }
+    char *data = malloc(note->source_bytes + 1U);
+    if (!data) {
+        close(descriptor);
+        set_error(error, error_size, "cannot allocate authoritative note source");
+        return -1;
+    }
+    size_t offset = 0;
+    while (offset < note->source_bytes) {
+        ssize_t count = read(descriptor, data + offset, note->source_bytes - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        offset += (size_t)count;
+    }
+    char extra = 0;
+    ssize_t trailing;
+    do trailing = read(descriptor, &extra, 1U); while (trailing < 0 && errno == EINTR);
+    struct stat after;
+    int stable = offset == note->source_bytes && trailing == 0
+                 && fstat(descriptor, &after) == 0 && S_ISREG(after.st_mode)
+                 && before.st_dev == after.st_dev && before.st_ino == after.st_ino
+                 && before.st_size == after.st_size;
+    close(descriptor);
+    if (!stable) {
+        free(data);
+        set_error(error, error_size, "authoritative note changed while reading");
+        return -1;
+    }
+    data[note->source_bytes] = '\0';
+    char hash[SK_HASH_HEX_SIZE];
+    if (source_sha256(data, note->source_bytes, hash) != 0
+        || strcmp(hash, note->source_sha256) != 0) {
+        free(data);
+        set_error(error, error_size, "authoritative note hash changed while reading");
+        return -1;
+    }
+    *data_out = data;
+    *size_out = note->source_bytes;
+    return 0;
+}
+
 static int hash_note_source(sk_note *note, char *error, size_t error_size) {
     size_t size = 0;
     char *data = synapse_read_file(note->absolute_path, SK_TOTAL_SOURCE_LIMIT, &size);
@@ -681,21 +793,12 @@ static int hash_note_source(sk_note *note, char *error, size_t error_size) {
         set_error(error, error_size, "invalid note changed while indexing");
         return -1;
     }
-    EVP_MD_CTX *context = EVP_MD_CTX_new();
-    unsigned char digest[EVP_MAX_MD_SIZE];
-    unsigned int digest_size = 0;
-    int valid = context && EVP_DigestInit_ex(context, EVP_sha256(), NULL) == 1
-                && EVP_DigestUpdate(context, data, size) == 1
-                && EVP_DigestFinal_ex(context, digest, &digest_size) == 1;
-    if (context) EVP_MD_CTX_free(context);
+    int valid = source_sha256(data, size, note->source_sha256) == 0;
     free(data);
-    if (!valid || digest_size != 32U) {
+    if (!valid) {
         set_error(error, error_size, "cannot hash invalid note");
         return -1;
     }
-    for (unsigned i = 0; i < digest_size; i++)
-        (void)snprintf(note->source_sha256 + i * 2U, 3U, "%02x", digest[i]);
-    note->source_sha256[64] = '\0';
     return 0;
 }
 

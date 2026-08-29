@@ -5,15 +5,18 @@ Markdown vault
       │ descriptor-relative traversal, no symlinks/control directories
       ▼
 relative inventory + source SHA-256
-      │                          │ unchanged validated identity
-      │ changed/new              ◄──────── private disposable SQLite index
-      ▼                          │ relative IDs + parser contracts only
-Synapse Doc: links/v1 ───────────┘
+      │                          ├──► metadata SQLite index
+      │                          │    parser contracts, no bodies
+      │                          └──► contentless FTS5 search index
+      │                               tokens + relative hash identity
+      ▼
+Synapse Doc: links/v1
       │ exact-major validation
       ▼
 typed notes + source-ranged references
       │ bounded path/basename/alias resolution
       ├────────────► inspect / notes / backlinks
+      ├────────────► search ──► authoritative source-ranged snippets
       ▼
 synapse.knowledge.graph/v1 ─────► Synapse Chart
 ```
@@ -47,6 +50,27 @@ A refresh uses one `BEGIN IMMEDIATE` generation: matching rows are revalidated,
 changed/new rows are reparsed, missing rows are removed, and one commit publishes
 the result. Failure rolls back. Damaged, foreign or unsupported schemas fail
 closed and require explicit `--rebuild-index`.
+
+## Full-text search boundary
+
+Search has a separate application ID, schema and database path from the metadata
+index. Its FTS5 table is contentless, so Markdown bodies cannot be selected from
+the database. Rows retain only relative note identity, source size/hash and a
+searchable flag; FTS shadow tables retain private token structures.
+
+Refresh is one `BEGIN IMMEDIATE` generation over the current hashed inventory.
+Unchanged matching rows are reused, changed/new UTF-8 sources are reread and
+tokenized, non-UTF-8/NUL sources are marked unsearchable, and stale rows/tokens
+are deleted before commit. The database enables SQLite and FTS secure deletion,
+rejects foreign schema objects and remains independently rebuildable.
+
+The query language is not raw FTS syntax. The same `unicode61` tokenizer
+normalizes a bounded UTF-8 string into at most 16 unique literal prefix terms
+combined with AND. Results are limited and deterministically tie-broken by
+relative ID. Before output, each result source is reopened descriptor-relatively,
+its size and SHA-256 are revalidated, and the tokenizer locates an exact bounded
+snippet and match range in those current authoritative bytes. Cached source text
+is never used as a snippet.
 
 ## Resolution and graph boundary
 

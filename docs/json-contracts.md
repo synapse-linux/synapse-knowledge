@@ -9,6 +9,25 @@ Contains `schema`, `vaultSha256` and a summary with `notes`, `sourceBytes`,
 `refreshedNotes`, `reusedNotes`, `removedNotes` and `invalidNotes`. Transition
 counts describe the current atomic refresh.
 
+## `synapse.knowledge.search-index/v1`
+
+Contains `schema`, `vaultSha256` and a summary with `notes`, `sourceBytes`,
+`searchableNotes`, `unsearchableNotes`, `refreshedNotes`, `reusedNotes` and
+`removedNotes`. It describes one atomic generation of the separate contentless
+FTS cache.
+
+## `synapse.knowledge.search/v1`
+
+Contains only `schema`, `vaultSha256`, the exact bounded literal `query`, a
+summary and ordered `results`. Summary fields are `matches`, `returned`, `limit`,
+`searchableNotes` and `unsearchableNotes`.
+
+Each unique result contains sequential `rank`, relative `id`, title, source
+SHA-256/size, parse status and `snippet`. The snippet contains `startByte`,
+`endByte`, nested non-empty `matchStartByte`/`matchEndByte`, and `text` equal
+byte-for-byte to that source range. Sources are reopened and hash-validated after
+the FTS query; snippet text is never retrieved from SQLite.
+
 ## `synapse.knowledge.inspect/v1`
 
 Read-only summary of note/source/reference/metadata counts, reference resolution

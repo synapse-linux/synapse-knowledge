@@ -14,6 +14,13 @@ static void usage(FILE *output) {
     fputs("Usage:\n"
           "  synapse-knowledge index VAULT [--allow-invalid] [--rebuild-index]\n"
           "                              [--format text|json]\n"
+          "  synapse-knowledge search-index VAULT [--allow-invalid] [--no-index]\n"
+          "                              [--rebuild-index] [--rebuild-search-index]\n"
+          "                              [--format text|json]\n"
+          "  synapse-knowledge search VAULT QUERY [--limit 1..100]\n"
+          "                              [--allow-invalid] [--no-index]\n"
+          "                              [--rebuild-index] [--no-search-index]\n"
+          "                              [--rebuild-search-index] [--format text|json]\n"
           "  synapse-knowledge inspect VAULT [--allow-invalid] [--no-index]\n"
           "                                [--rebuild-index] [--format text|json]\n"
           "  synapse-knowledge notes VAULT [--allow-invalid] [--no-index]\n"
@@ -25,8 +32,9 @@ static void usage(FILE *output) {
           "                                [--no-index] [--rebuild-index]\n"
           "                                [--format text|json]\n"
           "\n"
-          "Read-only bounded Markdown vault inventory with a disposable derived\n"
-          "index. Parsing is delegated through synapse.doc.links/v1.\n",
+          "Read-only bounded Markdown vault inventory with disposable metadata\n"
+          "and contentless full-text indexes. Parsing is delegated through\n"
+          "synapse.doc.links/v1.\n",
           output);
 }
 
@@ -44,6 +52,19 @@ static int parse_index_option(const char *value, sk_index_mode *mode) {
     } else if (strcmp(value, "--rebuild-index") == 0) {
         if (*mode == SK_INDEX_DISABLED) return -1;
         *mode = SK_INDEX_REBUILD;
+    } else return -1;
+    return 0;
+}
+
+static int parse_search_index_option(const char *value,
+                                     sk_search_index_mode *mode) {
+    if (strcmp(value, "--no-search-index") == 0) {
+        if (*mode == SK_SEARCH_INDEX_REBUILD
+            || *mode == SK_SEARCH_INDEX_REQUIRED) return -1;
+        *mode = SK_SEARCH_INDEX_DISABLED;
+    } else if (strcmp(value, "--rebuild-search-index") == 0) {
+        if (*mode == SK_SEARCH_INDEX_DISABLED) return -1;
+        *mode = SK_SEARCH_INDEX_REBUILD;
     } else return -1;
     return 0;
 }
@@ -99,6 +120,114 @@ static int command_index(int argc, char **argv) {
                vault.note_count, stats.refreshed_notes, stats.reused_notes,
                stats.removed_notes, vault.invalid_note_count);
     }
+    sk_vault_free(&vault);
+    return 0;
+}
+
+static int command_search_index(int argc, char **argv) {
+    if (argc < 3) return 2;
+    output_format format = OUTPUT_TEXT;
+    int allow_invalid = 0;
+    sk_index_mode index_mode = SK_INDEX_AUTO;
+    sk_search_index_mode search_mode = SK_SEARCH_INDEX_REQUIRED;
+    for (int i = 3; i < argc; i++) {
+        if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+            if (parse_format(argv[++i], &format) != 0) return 2;
+        } else if (strcmp(argv[i], "--allow-invalid") == 0) {
+            allow_invalid = 1;
+        } else if (parse_index_option(argv[i], &index_mode) == 0) {
+            continue;
+        } else if (parse_search_index_option(argv[i], &search_mode) != 0) {
+            return 2;
+        }
+    }
+    if (search_mode == SK_SEARCH_INDEX_DISABLED) return 2;
+    sk_vault vault; sk_vault_init(&vault);
+    sk_index_stats index_stats = {0};
+    if (load_vault(argv[2], allow_invalid, index_mode,
+                   &index_stats, &vault) != 0) return 1;
+    sk_search_index_stats search_stats = {0};
+    char error[512] = {0};
+    if (sk_search_refresh(&vault, search_mode, &search_stats,
+                          error, sizeof(error)) != 0) {
+        fprintf(stderr, "synapse-knowledge: %s\n",
+                error[0] ? error : "cannot refresh full-text search index");
+        sk_vault_free(&vault);
+        return 1;
+    }
+    if (format == OUTPUT_JSON) {
+        size_t size = 0;
+        char *json = sk_search_index_json(&vault, &search_stats, &size);
+        if (!json) { sk_vault_free(&vault); return 1; }
+        write_json(json, size);
+    } else {
+        printf("Knowledge search index: %zu notes, %zu searchable, %zu refreshed, "
+               "%zu reused, %zu removed\n",
+               vault.note_count, search_stats.searchable_notes,
+               search_stats.refreshed_notes, search_stats.reused_notes,
+               search_stats.removed_notes);
+    }
+    sk_vault_free(&vault);
+    return 0;
+}
+
+static int command_search(int argc, char **argv) {
+    if (argc < 4) return 2;
+    output_format format = OUTPUT_TEXT;
+    int allow_invalid = 0;
+    size_t limit = 20U;
+    sk_index_mode index_mode = SK_INDEX_AUTO;
+    sk_search_index_mode search_mode = SK_SEARCH_INDEX_AUTO;
+    for (int i = 4; i < argc; i++) {
+        if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+            if (parse_format(argv[++i], &format) != 0) return 2;
+        } else if (strcmp(argv[i], "--limit") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            unsigned long value = strtoul(argv[++i], &end, 10);
+            if (!end || *end || value == 0 || value > SK_SEARCH_RESULT_LIMIT)
+                return 2;
+            limit = (size_t)value;
+        } else if (strcmp(argv[i], "--allow-invalid") == 0) {
+            allow_invalid = 1;
+        } else if (parse_index_option(argv[i], &index_mode) == 0) {
+            continue;
+        } else if (parse_search_index_option(argv[i], &search_mode) != 0) {
+            return 2;
+        }
+    }
+    sk_vault vault; sk_vault_init(&vault);
+    sk_index_stats index_stats = {0};
+    if (load_vault(argv[2], allow_invalid, index_mode,
+                   &index_stats, &vault) != 0) return 1;
+    sk_search_response response = {0};
+    char error[512] = {0};
+    if (sk_search_execute(&vault, argv[3], limit, search_mode,
+                          &response, error, sizeof(error)) != 0) {
+        fprintf(stderr, "synapse-knowledge: %s\n",
+                error[0] ? error : "cannot search Markdown vault");
+        sk_vault_free(&vault);
+        return 1;
+    }
+    if (format == OUTPUT_JSON) {
+        size_t size = 0;
+        char *json = sk_search_json(&vault, &response, &size);
+        if (!json) {
+            sk_search_response_free(&response);
+            sk_vault_free(&vault);
+            return 1;
+        }
+        write_json(json, size);
+    } else {
+        printf("Knowledge search: %zu matches, %zu returned, %zu searchable, "
+               "%zu unsearchable\n",
+               response.total_matches, response.result_count,
+               response.stats.searchable_notes,
+               response.stats.unsearchable_notes);
+        for (size_t index = 0; index < response.result_count; index++)
+            printf("%zu\t%s\n", response.results[index].rank,
+                   vault.notes[response.results[index].note_index].id);
+    }
+    sk_search_response_free(&response);
     sk_vault_free(&vault);
     return 0;
 }
@@ -254,6 +383,10 @@ int main(int argc, char **argv) {
     int result = 2;
     if (argc >= 2 && strcmp(argv[1], "index") == 0)
         result = command_index(argc, argv);
+    else if (argc >= 2 && strcmp(argv[1], "search-index") == 0)
+        result = command_search_index(argc, argv);
+    else if (argc >= 2 && strcmp(argv[1], "search") == 0)
+        result = command_search(argc, argv);
     else if (argc >= 2 && strcmp(argv[1], "inspect") == 0)
         result = command_inspect(argc, argv);
     else if (argc >= 2 && strcmp(argv[1], "notes") == 0)

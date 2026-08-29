@@ -74,6 +74,125 @@ char *sk_index_json(const sk_vault *vault, const sk_index_stats *stats,
     return serialize(root, size_out);
 }
 
+char *sk_search_index_json(const sk_vault *vault,
+                           const sk_search_index_stats *stats,
+                           size_t *size_out) {
+    if (!vault || !stats || !stats->persistent) return NULL;
+    json_object *root = json_object_new_object();
+    json_object *summary = json_object_new_object();
+    if (!root || !summary) {
+        if (root) json_object_put(root);
+        if (summary) json_object_put(summary);
+        return NULL;
+    }
+    json_object_object_add(root, "schema",
+                           json_object_new_string("synapse.knowledge.search-index/v1"));
+    json_object_object_add(root, "vaultSha256",
+                           json_object_new_string(vault->vault_sha256));
+    json_object_object_add(summary, "notes",
+                           json_object_new_int64((int64_t)vault->note_count));
+    json_object_object_add(summary, "sourceBytes",
+                           json_object_new_int64((int64_t)vault->total_source_bytes));
+    json_object_object_add(summary, "searchableNotes",
+                           json_object_new_int64((int64_t)stats->searchable_notes));
+    json_object_object_add(summary, "unsearchableNotes",
+                           json_object_new_int64((int64_t)stats->unsearchable_notes));
+    json_object_object_add(summary, "refreshedNotes",
+                           json_object_new_int64((int64_t)stats->refreshed_notes));
+    json_object_object_add(summary, "reusedNotes",
+                           json_object_new_int64((int64_t)stats->reused_notes));
+    json_object_object_add(summary, "removedNotes",
+                           json_object_new_int64((int64_t)stats->removed_notes));
+    json_object_object_add(root, "summary", summary);
+    return serialize(root, size_out);
+}
+
+char *sk_search_json(const sk_vault *vault, const sk_search_response *response,
+                     size_t *size_out) {
+    if (!vault || !response || !response->query
+        || response->result_count > response->limit
+        || response->result_count > response->total_matches) return NULL;
+    json_object *root = json_object_new_object();
+    json_object *summary = json_object_new_object();
+    json_object *results = json_object_new_array();
+    if (!root || !summary || !results) {
+        if (root) json_object_put(root);
+        if (summary) json_object_put(summary);
+        if (results) json_object_put(results);
+        return NULL;
+    }
+    json_object_object_add(root, "schema",
+                           json_object_new_string("synapse.knowledge.search/v1"));
+    json_object_object_add(root, "vaultSha256",
+                           json_object_new_string(vault->vault_sha256));
+    json_object_object_add(root, "query", json_object_new_string(response->query));
+    json_object_object_add(summary, "matches",
+                           json_object_new_int64((int64_t)response->total_matches));
+    json_object_object_add(summary, "returned",
+                           json_object_new_int64((int64_t)response->result_count));
+    json_object_object_add(summary, "limit",
+                           json_object_new_int64((int64_t)response->limit));
+    json_object_object_add(summary, "searchableNotes",
+                           json_object_new_int64(
+                               (int64_t)response->stats.searchable_notes));
+    json_object_object_add(summary, "unsearchableNotes",
+                           json_object_new_int64(
+                               (int64_t)response->stats.unsearchable_notes));
+    json_object_object_add(root, "summary", summary);
+    for (size_t index = 0; index < response->result_count; index++) {
+        const sk_search_result *result = &response->results[index];
+        if (result->note_index >= vault->note_count || !result->snippet
+            || result->snippet_end_byte < result->snippet_start_byte
+            || strlen(result->snippet)
+               != result->snippet_end_byte - result->snippet_start_byte) {
+            json_object_put(root);
+            json_object_put(results);
+            return NULL;
+        }
+        const sk_note *note = &vault->notes[result->note_index];
+        json_object *item = json_object_new_object();
+        json_object *snippet = json_object_new_object();
+        if (!item || !snippet) {
+            if (item) json_object_put(item);
+            if (snippet) json_object_put(snippet);
+            json_object_put(root);
+            json_object_put(results);
+            return NULL;
+        }
+        json_object_object_add(item, "rank",
+                               json_object_new_int64((int64_t)result->rank));
+        json_object_object_add(item, "id", json_object_new_string(note->id));
+        json_object_object_add(item, "title", json_object_new_string(note->title));
+        json_object_object_add(item, "sourceSha256",
+                               json_object_new_string(note->source_sha256));
+        json_object_object_add(item, "sourceBytes",
+                               json_object_new_int64((int64_t)note->source_bytes));
+        json_object_object_add(item, "status",
+                               json_object_new_string(note->parsed ? "parsed" : "invalid"));
+        json_object_object_add(snippet, "startByte",
+                               json_object_new_int64(
+                                   (int64_t)result->snippet_start_byte));
+        json_object_object_add(snippet, "endByte",
+                               json_object_new_int64(
+                                   (int64_t)result->snippet_end_byte));
+        json_object_object_add(snippet, "matchStartByte",
+                               json_object_new_int64(
+                                   (int64_t)result->match_start_byte));
+        json_object_object_add(snippet, "matchEndByte",
+                               json_object_new_int64(
+                                   (int64_t)result->match_end_byte));
+        json_object_object_add(snippet, "text",
+                               json_object_new_string_len(
+                                   result->snippet,
+                                   (int)(result->snippet_end_byte
+                                         - result->snippet_start_byte)));
+        json_object_object_add(item, "snippet", snippet);
+        json_object_array_add(results, item);
+    }
+    json_object_object_add(root, "results", results);
+    return serialize(root, size_out);
+}
+
 char *sk_inspect_json(const sk_vault *vault, size_t *size_out) {
     size_t counts[6]; reference_counts(vault, counts);
     json_object *root = json_object_new_object();

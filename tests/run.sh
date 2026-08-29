@@ -11,7 +11,7 @@ export SYNAPSE_KNOWLEDGE_DOC=$doc_binary
 export SYNAPSE_KNOWLEDGE_CACHE_HOME=$root/cache
 mkdir -m 0700 "$SYNAPSE_KNOWLEDGE_CACHE_HOME"
 
-[[ $($binary --version) == 'synapse-knowledge 0.1.0-alpha.4' ]]
+[[ $($binary --version) == 'synapse-knowledge 0.1.0-alpha.5' ]]
 $binary --help | grep -Fq 'Read-only bounded Markdown vault inventory'
 
 $binary inspect "$fixtures/vault" --format json >"$root/inspect.json"
@@ -337,6 +337,256 @@ if $binary inspect "$root/index-invalid-vault" >/dev/null 2>&1; then
   echo 'accepted cached invalid note without explicit recovery' >&2; exit 1
 fi
 
+# The full-text cache is physically separate, contentless and incrementally
+# bound to authoritative source identities. Search snippets are exact slices
+# reread from current Markdown rather than values retrieved from SQLite.
+export SYNAPSE_KNOWLEDGE_DOC=$doc_binary
+$binary search-index "$fixtures/vault" --rebuild-search-index --format json \
+  >"$root/search-index-first.json"
+$binary search-index "$fixtures/vault" --format json \
+  >"$root/search-index-second.json"
+$binary search "$fixtures/vault" Architecture --format json \
+  >"$root/search-architecture.json"
+$binary search "$fixtures/vault" Architecture --no-search-index --format json \
+  >"$root/search-architecture-memory.json"
+cmp "$root/search-architecture.json" "$root/search-architecture-memory.json"
+$binary search "$fixtures/vault" Architecture --limit 1 --format json \
+  >"$root/search-limit.json"
+$binary search "$fixtures/vault" 'Architecture OR Missing' --format json \
+  >"$root/search-literal-operators.json"
+$binary search "$fixtures/vault" Architecture >"$root/search.txt"
+grep -Fxq 'Knowledge search: 2 matches, 2 returned, 5 searchable, 0 unsearchable' \
+  "$root/search.txt"
+python - "$fixtures/vault" "$root/search-index-first.json" \
+  "$root/search-index-second.json" "$root/search-architecture.json" \
+  "$root/search-limit.json" "$root/search-literal-operators.json" <<'PY'
+import hashlib,json,pathlib,sys
+vault=pathlib.Path(sys.argv[1])
+first,second,search,limited,literal=[json.load(open(p)) for p in sys.argv[2:]]
+assert set(first)=={'schema','vaultSha256','summary'}
+assert first['schema']=='synapse.knowledge.search-index/v1'
+assert first['summary']=={
+ 'notes':5,'sourceBytes':644,'searchableNotes':5,'unsearchableNotes':0,
+ 'refreshedNotes':5,'reusedNotes':0,'removedNotes':0}
+assert second['vaultSha256']==first['vaultSha256']
+assert second['summary']=={
+ 'notes':5,'sourceBytes':644,'searchableNotes':5,'unsearchableNotes':0,
+ 'refreshedNotes':0,'reusedNotes':5,'removedNotes':0}
+assert set(search)=={'schema','vaultSha256','query','summary','results'}
+assert search['schema']=='synapse.knowledge.search/v1'
+assert search['query']=='Architecture'
+assert search['summary']=={
+ 'matches':2,'returned':2,'limit':20,'searchableNotes':5,'unsearchableNotes':0}
+assert [r['id'] for r in search['results']]==['Architecture.md','Home.md']
+for position,result in enumerate(search['results'],1):
+    assert set(result)=={'rank','id','title','sourceSha256','sourceBytes','status','snippet'}
+    assert result['rank']==position and result['status']=='parsed'
+    raw=(vault/result['id']).read_bytes()
+    assert len(raw)==result['sourceBytes']
+    assert hashlib.sha256(raw).hexdigest()==result['sourceSha256']
+    snippet=result['snippet']
+    assert set(snippet)=={'startByte','endByte','matchStartByte','matchEndByte','text'}
+    start,end=snippet['startByte'],snippet['endByte']
+    match_start,match_end=snippet['matchStartByte'],snippet['matchEndByte']
+    assert raw[start:end]==snippet['text'].encode()
+    assert start<=match_start<match_end<=end and end-start<=320
+assert limited['summary']['matches']==2 and limited['summary']['returned']==1
+assert limited['summary']['limit']==1 and len(limited['results'])==1
+# SQL/FTS operators are tokenized as literal AND terms, not interpreted.
+assert literal['query']=='Architecture OR Missing'
+assert literal['summary']['matches']==0 and literal['results']==[]
+PY
+
+LC_ALL=C.UTF-8 $binary search "$fixtures/vault" Architecture --format json \
+  >"$root/search-locale-c.json"
+LC_ALL=ar_EG.UTF-8 $binary search "$fixtures/vault" Architecture --format json \
+  >"$root/search-locale-ar.json"
+cmp "$root/search-locale-c.json" "$root/search-locale-ar.json"
+
+# Query grammar is intentionally bounded and injection-free.
+query_17=$(printf 'term%02d ' {1..17})
+query_129=$(python -c 'print("x"*129)')
+query_257=$(python -c 'print("x"*257)')
+for query in "$query_17" "$query_129" "$query_257" $'bad\nquery' '   '; do
+  if $binary search "$fixtures/vault" "$query" >/dev/null 2>&1; then
+    echo 'accepted invalid bounded search query' >&2; exit 1
+  fi
+done
+for limit in 0 101; do
+  if $binary search "$fixtures/vault" Architecture --limit "$limit" \
+       >/dev/null 2>&1; then
+    echo 'accepted invalid search result limit' >&2; exit 1
+  fi
+done
+if $binary search "$fixtures/vault" Architecture --no-search-index \
+     --rebuild-search-index >/dev/null 2>&1; then
+  echo 'accepted conflicting search-index options' >&2; exit 1
+fi
+
+# Unicode61 normalization is deterministic and does not require storing bodies.
+cp -a "$fixtures/vault" "$root/unicode-search-vault"
+printf '%s\n' '# Café résumé' 'A naïve searchable document.' \
+  >"$root/unicode-search-vault/Café.md"
+$binary search "$root/unicode-search-vault" 'cafe resu' --format json \
+  | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["summary"]["matches"]==1
+assert j["results"][0]["id"]=="Café.md"
+assert "Café résumé" in j["results"][0]["snippet"]["text"]
+'
+
+# New/change/delete transitions are one search generation and concurrent warm
+# writers produce the same complete receipt.
+cp -a "$fixtures/vault" "$root/search-incremental-vault"
+$binary search-index "$root/search-incremental-vault" --rebuild-search-index \
+  --format json >"$root/search-inc-first.json"
+$binary search-index "$root/search-incremental-vault" --format json \
+  >"$root/search-inc-warm.json"
+printf '%s\n' 'Unique incremental needle.' \
+  >>"$root/search-incremental-vault/Home.md"
+$binary search-index "$root/search-incremental-vault" --format json \
+  >"$root/search-inc-changed.json"
+$binary search "$root/search-incremental-vault" 'incremental need' --format json \
+  >"$root/search-inc-result.json"
+rm "$root/search-incremental-vault/other/Shared.md"
+$binary search-index "$root/search-incremental-vault" --format json \
+  >"$root/search-inc-deleted.json"
+python - "$root/search-inc-first.json" "$root/search-inc-warm.json" \
+  "$root/search-inc-changed.json" "$root/search-inc-result.json" \
+  "$root/search-inc-deleted.json" <<'PY'
+import json,sys
+first,warm,changed,result,deleted=[json.load(open(p)) for p in sys.argv[1:]]
+assert first['summary']['refreshedNotes']==5 and first['summary']['reusedNotes']==0
+assert warm['summary']['refreshedNotes']==0 and warm['summary']['reusedNotes']==5
+assert changed['summary']['refreshedNotes']==1 and changed['summary']['reusedNotes']==4
+assert result['summary']['matches']==1 and result['results'][0]['id']=='Home.md'
+assert deleted['summary']['notes']==4 and deleted['summary']['removedNotes']==1
+assert deleted['summary']['refreshedNotes']==0 and deleted['summary']['reusedNotes']==4
+PY
+pids=()
+for sequence in 1 2 3 4; do
+  $binary search-index "$root/search-incremental-vault" --format json \
+    >"$root/search-concurrent-$sequence.json" &
+  pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+for sequence in 2 3 4; do
+  cmp "$root/search-concurrent-1.json" "$root/search-concurrent-$sequence.json"
+done
+
+# Valid UTF-8 remains searchable even when its knowledge-link contract is
+# explicitly invalid. Non-UTF-8/NUL sources remain inventoried but unsearchable.
+cp -a "$fixtures/vault" "$root/search-invalid-vault"
+printf '%s\n' '[[unclosed searchabletoken' >"$root/search-invalid-vault/Bad.md"
+printf 'binary\0searchabletoken' >"$root/search-invalid-vault/Binary.md"
+$binary search-index "$root/search-invalid-vault" --allow-invalid \
+  --rebuild-search-index --format json >"$root/search-invalid-index.json"
+$binary search "$root/search-invalid-vault" searchabletoken --allow-invalid \
+  --format json >"$root/search-invalid-result.json"
+python - "$root/search-invalid-index.json" "$root/search-invalid-result.json" <<'PY'
+import json,sys
+index,result=map(lambda p:json.load(open(p)),sys.argv[1:])
+assert index['summary']['notes']==7
+assert index['summary']['searchableNotes']==6
+assert index['summary']['unsearchableNotes']==1
+assert result['summary']['matches']==1
+assert result['results'][0]['id']=='Bad.md'
+assert result['results'][0]['status']=='invalid'
+PY
+
+# Inspect the separate contentless database and then exercise explicit recovery
+# from undeclared schema, public mode, hardlinks, symlinks, token loss and bytes
+# that are not a SQLite database.
+python - "$SYNAPSE_KNOWLEDGE_CACHE_HOME" "$fixtures/vault" <<'PY'
+import os,pathlib,sqlite3,stat,sys
+cache=pathlib.Path(sys.argv[1]); vault=os.path.realpath(sys.argv[2])
+databases=list(cache.glob('synapse-knowledge/search/*.sqlite3'))
+matching=[]
+for db in databases:
+    con=sqlite3.connect(db)
+    try:
+        ids={row[0] for row in con.execute('select id from documents')}
+    except sqlite3.DatabaseError:
+        ids=set()
+    if ids=={'Architecture.md','Home.md','docs/Guide.md','folder/Shared.md','other/Shared.md'}:
+        matching.append(db)
+    con.close()
+assert len(matching)==1
+db=matching[0]
+assert stat.S_IMODE(db.stat().st_mode)==0o600
+payload=db.read_bytes()
+assert vault.encode() not in payload
+assert b'See [[Architecture]]' not in payload
+con=sqlite3.connect(db)
+assert con.execute('pragma application_id').fetchone()[0]==0x534b5331
+assert con.execute('pragma user_version').fetchone()[0]==1
+assert con.execute('pragma integrity_check').fetchone()[0]=='ok'
+names={r[0] for r in con.execute("select name from sqlite_schema where name not like 'sqlite_%'")}
+assert names=={'metadata','documents','search','search_config','search_data','search_docsize','search_idx'}
+assert con.execute('select count(*) from documents').fetchone()[0]==5
+assert con.execute('select count(*) from search').fetchone()[0]==5
+assert con.execute('select count(*) from search where body is not null').fetchone()[0]==0
+con.close()
+(cache/'selected-search-db').write_text(str(db))
+PY
+search_database=$(cat "$SYNAPSE_KNOWLEDGE_CACHE_HOME/selected-search-db")
+python - "$search_database" <<'PY'
+import sqlite3,sys
+con=sqlite3.connect(sys.argv[1])
+con.execute('create trigger undeclared after insert on documents begin select 1; end')
+con.commit(); con.close()
+PY
+if $binary search-index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'accepted undeclared search schema object' >&2; exit 1
+fi
+$binary search-index "$fixtures/vault" --rebuild-search-index >/dev/null
+chmod 0644 "$search_database"
+if $binary search-index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'accepted non-private search index' >&2; exit 1
+fi
+chmod 0600 "$search_database"
+ln "$search_database" "$search_database.hardlink"
+if $binary search-index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'accepted hardlinked search index' >&2; exit 1
+fi
+rm "$search_database.hardlink"
+rm "$search_database"
+ln -s /etc/passwd "$search_database"
+if $binary search-index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'followed symlink search index' >&2; exit 1
+fi
+$binary search-index "$fixtures/vault" --rebuild-search-index >/dev/null
+python - "$search_database" <<'PY'
+import sqlite3,sys
+con=sqlite3.connect(sys.argv[1])
+rowid=con.execute("select rowid from documents where id='Home.md'").fetchone()[0]
+con.execute('delete from search where rowid=?',(rowid,))
+con.commit(); con.close()
+PY
+if $binary search-index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'accepted incomplete contentless search generation' >&2; exit 1
+fi
+$binary search-index "$fixtures/vault" --rebuild-search-index >/dev/null
+python - "$search_database" <<'PY'
+import sqlite3,sys
+con=sqlite3.connect(sys.argv[1])
+con.execute("update search_config set v=0 where k='secure-delete'")
+con.commit(); con.close()
+PY
+if $binary search-index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'accepted weakened FTS secure-delete configuration' >&2; exit 1
+fi
+$binary search-index "$fixtures/vault" --rebuild-search-index >/dev/null
+printf '%s' 'not a sqlite database' >"$search_database"
+chmod 0600 "$search_database"
+if $binary search-index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'accepted corrupt search database' >&2; exit 1
+fi
+$binary search-index "$fixtures/vault" --rebuild-search-index >/dev/null
+
+python "$project/tests/test_search_random.py" "$binary"
+
 # Explicit cache roots and files never follow symlinks. Auto mode remains usable
 # without a cache environment, while the index command requires persistence.
 ln -s "$SYNAPSE_KNOWLEDGE_CACHE_HOME" "$root/cache-link"
@@ -351,9 +601,15 @@ if SYNAPSE_KNOWLEDGE_CACHE_HOME="$root/public-cache" \
 fi
 env -u SYNAPSE_KNOWLEDGE_CACHE_HOME -u XDG_CACHE_HOME -u HOME \
   "$binary" inspect "$fixtures/vault" --format json >/dev/null
+env -u SYNAPSE_KNOWLEDGE_CACHE_HOME -u XDG_CACHE_HOME -u HOME \
+  "$binary" search "$fixtures/vault" Architecture --format json >/dev/null
 if env -u SYNAPSE_KNOWLEDGE_CACHE_HOME -u XDG_CACHE_HOME -u HOME \
    "$binary" index "$fixtures/vault" >/dev/null 2>&1; then
   echo 'created required index without a private cache home' >&2; exit 1
+fi
+if env -u SYNAPSE_KNOWLEDGE_CACHE_HOME -u XDG_CACHE_HOME -u HOME \
+   "$binary" search-index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'created required search index without a private cache home' >&2; exit 1
 fi
 if $binary inspect "$fixtures/vault" --no-index --rebuild-index >/dev/null 2>&1; then
   echo 'accepted conflicting index options' >&2; exit 1

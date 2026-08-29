@@ -8,6 +8,14 @@
   client while preserving exact process-contract interoperability.
 - Keep this repository C17-only and usable through CLI/SSH without Qt or
   Wayland.
+- Add the physically separate, private and disposable contentless FTS5 search
+  index with atomic source-hash-based new/change/delete refresh.
+- Add `search-index`, `search`, `--no-search-index`,
+  `--rebuild-search-index`, `synapse.knowledge.search-index/v1` and
+  `synapse.knowledge.search/v1`.
+- Tokenize queries as bounded literal Unicode prefix terms rather than exposing
+  FTS syntax, and reread every result snippet from hash-validated authoritative
+  Markdown bytes.
 
 ## 0.1.0-alpha.4
 

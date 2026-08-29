@@ -33,7 +33,8 @@ CPPFLAGS ?=
 CFLAGS ?=
 LDFLAGS ?=
 LDLIBS ?=
-SOURCES = src/main.c src/process.c src/vault.c src/index.c src/resolve.c src/output.c
+SOURCES = src/main.c src/process.c src/vault.c src/index.c src/search.c \
+	src/resolve.c src/output.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 TARGET = $(BUILD_DIR)/synapse-knowledge
 REPRO_FLAGS = -ffile-prefix-map=$(abspath $(BUILD_DIR))=build \
