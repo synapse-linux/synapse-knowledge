@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased — 0.1.0-alpha.4
+## Unreleased — 0.1.0-alpha.5
+
+- Remove the optional Qt build, GUI sources, desktop metadata and localization
+  catalogs from this provider repository.
+- Establish `synapse-knowledge-gui` as the independent unprivileged desktop
+  client while preserving exact process-contract interoperability.
+- Keep this repository C17-only and usable through CLI/SSH without Qt or
+  Wayland.
+
+## 0.1.0-alpha.4
 
 - Replace normalized AST preview consumption with exact
   `synapse.doc.presentation/v1` for Editor-approved Markdown bytes.
