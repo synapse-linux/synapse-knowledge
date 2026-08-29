@@ -18,7 +18,8 @@
 - Keep knowledge-domain notes, links, aliases, tags and resolution states typed.
   Chart presentation is delegated through a versioned graph contract; do not
   duplicate chart layout or renderer code. Native document preview consumes only
-  exact Synapse Doc AST blocks for Editor-approved bytes; never parse Markdown or
+  exact Synapse Doc presentation blocks and source-ranged inline runs for
+  Editor-approved bytes; never parse Markdown or
   execute raw HTML in the GUI.
 - Bound directory depth, note count, aggregate bytes, links, tags, aliases,
   Doc preview blocks, graph scope/depth, child output, subprocess duration, JSON

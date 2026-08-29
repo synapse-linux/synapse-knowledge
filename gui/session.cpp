@@ -31,7 +31,8 @@ constexpr int kMaximumSourceBytes = 16 * 1024 * 1024;
 constexpr int kMaximumPlanBytes = 8 * 1024 * 1024;
 constexpr int kMaximumOperations = 4096;
 constexpr int kMaximumJsonOutput = 70 * 1024 * 1024;
-constexpr int kMaximumPreviewBlocks = 65536;
+constexpr int kMaximumPreviewBlocks = 32768;
+constexpr int kMaximumPreviewRuns = 262144;
 constexpr int kMaximumPreviewTextBytes = 256 * 1024;
 constexpr int kMaximumGraphBytes = 32 * 1024 * 1024;
 
@@ -43,6 +44,14 @@ bool boundedString(const QJsonObject &object, const QString &key, int maximumByt
     if (text.size() > maximumBytes || text.contains(QChar::Null)
         || text.toUtf8().size() > maximumBytes) return false;
     *value = text;
+    return true;
+}
+
+bool boundedBoolean(const QJsonObject &object, const QString &key,
+                    bool *value) {
+    const QJsonValue candidate = object.value(key);
+    if (!candidate.isBool()) return false;
+    *value = candidate.toBool();
     return true;
 }
 
@@ -500,7 +509,7 @@ void KnowledgeSession::runPendingPreview() {
         }
         return;
     }
-    runJson(docProvider_, {QStringLiteral("view"), inputPath,
+    runJson(docProvider_, {QStringLiteral("present"), inputPath,
             QStringLiteral("--input"), QStringLiteral("markdown"),
             QStringLiteral("--format"), QStringLiteral("json")},
             40 * 1024 * 1024, 30000,
@@ -540,14 +549,15 @@ bool KnowledgeSession::parsePreview(const QJsonObject &object,
     if (!preview || !exactKeys(object, {QStringLiteral("schema"),
             QStringLiteral("format"), QStringLiteral("title"),
             QStringLiteral("sourceSha256"), QStringLiteral("sourceBytes"),
-            QStringLiteral("warnings"), QStringLiteral("blocks")})) return false;
+            QStringLiteral("frontmatter"), QStringLiteral("warnings"),
+            QStringLiteral("blocks")})) return false;
     QString schema;
     QString format;
     DocumentPreview parsed;
     qint64 sourceBytes = 0;
     qint64 warningCount = 0;
     if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
-        || schema != QStringLiteral("synapse.doc.ast/v1")
+        || schema != QStringLiteral("synapse.doc.presentation/v1")
         || !boundedString(object, QStringLiteral("format"), 32, &format)
         || format != QStringLiteral("markdown")
         || !boundedString(object, QStringLiteral("title"), kMaximumTitleBytes,
@@ -558,6 +568,7 @@ bool KnowledgeSession::parsePreview(const QJsonObject &object,
         || !boundedInteger(object, QStringLiteral("sourceBytes"), 0,
                            kMaximumSourceBytes, &sourceBytes)
         || sourceBytes != expectedRaw.size()
+        || !object.value(QStringLiteral("frontmatter")).isObject()
         || !boundedInteger(object, QStringLiteral("warnings"), 0,
                            kMaximumPreviewBlocks, &warningCount)
         || !object.value(QStringLiteral("blocks")).isArray()) return false;
@@ -565,43 +576,244 @@ bool KnowledgeSession::parsePreview(const QJsonObject &object,
         expectedRaw, QCryptographicHash::Sha256).toHex();
     if (QString::fromLatin1(observedHash) != expectedSha) return false;
 
+    const auto validBoundary = [&expectedRaw](qint64 offset) {
+        if (offset < 0 || offset > expectedRaw.size()) return false;
+        return offset == 0 || offset == expectedRaw.size()
+            || (static_cast<unsigned char>(expectedRaw.at(offset)) & 0xc0U) != 0x80U;
+    };
+    const auto sourceText = [&expectedRaw, &validBoundary](
+                                qint64 start, qint64 end, QString *text) {
+        if (!text || start < 0 || end < start || end > expectedRaw.size()
+            || !validBoundary(start) || !validBoundary(end)) return false;
+        const QByteArray bytes = expectedRaw.mid(start, end - start);
+        const QString decoded = QString::fromUtf8(bytes);
+        if (decoded.toUtf8() != bytes) return false;
+        *text = decoded;
+        return true;
+    };
+    const auto isExternal = [](const QString &target) {
+        return target.contains(QStringLiteral("://"))
+            || target.startsWith(QStringLiteral("mailto:"))
+            || target.startsWith(QStringLiteral("data:"));
+    };
+    const auto onlyWhitespace = [&expectedRaw](qint64 start, qint64 end) {
+        if (start < 0 || end < start || end > expectedRaw.size()) return false;
+        for (qint64 offset = start; offset < end; ++offset) {
+            const char value = expectedRaw.at(offset);
+            if (value != ' ' && value != '\t' && value != '\r' && value != '\n')
+                return false;
+        }
+        return true;
+    };
+
+    const QJsonObject frontmatter =
+        object.value(QStringLiteral("frontmatter")).toObject();
+    if (!exactKeys(frontmatter, {QStringLiteral("present"),
+            QStringLiteral("startByte"), QStringLiteral("endByte"),
+            QStringLiteral("title")})
+        || !boundedBoolean(frontmatter, QStringLiteral("present"),
+                           &parsed.frontmatterPresent)
+        || !boundedInteger(frontmatter, QStringLiteral("startByte"), 0,
+                           sourceBytes, &parsed.frontmatterStartByte)
+        || !boundedInteger(frontmatter, QStringLiteral("endByte"), 0,
+                           sourceBytes, &parsed.frontmatterEndByte)
+        || !boundedString(frontmatter, QStringLiteral("title"),
+                          kMaximumTitleBytes, &parsed.frontmatterTitle)
+        || parsed.frontmatterEndByte < parsed.frontmatterStartByte
+        || !validBoundary(parsed.frontmatterStartByte)
+        || !validBoundary(parsed.frontmatterEndByte)) return false;
+    if (parsed.frontmatterPresent) {
+        const bool startsAfterBom = parsed.frontmatterStartByte == 3
+            && expectedRaw.startsWith(QByteArray("\xef\xbb\xbf", 3));
+        if ((parsed.frontmatterStartByte != 0 && !startsAfterBom)
+            || parsed.frontmatterEndByte <= parsed.frontmatterStartByte
+            || expectedRaw.mid(parsed.frontmatterStartByte, 3)
+                   != QByteArrayLiteral("---")
+            || (!parsed.frontmatterTitle.isEmpty()
+                && parsed.frontmatterTitle != parsed.title)) return false;
+    } else if (parsed.frontmatterStartByte != 0
+               || parsed.frontmatterEndByte != 0
+               || !parsed.frontmatterTitle.isEmpty()) return false;
+
     const QJsonArray blocks = object.value(QStringLiteral("blocks")).toArray();
-    if (blocks.isEmpty() || blocks.size() > kMaximumPreviewBlocks
+    if (blocks.size() > kMaximumPreviewBlocks
         || warningCount > blocks.size()) return false;
     static const QSet<QString> kinds = {QStringLiteral("heading"),
         QStringLiteral("paragraph"), QStringLiteral("list-item"),
         QStringLiteral("code"), QStringLiteral("quote"),
         QStringLiteral("image"), QStringLiteral("admonition"),
         QStringLiteral("rule"), QStringLiteral("warning")};
+    static const QSet<QString> runKinds = {QStringLiteral("text"),
+        QStringLiteral("emphasis"), QStringLiteral("strong"),
+        QStringLiteral("code"), QStringLiteral("link"),
+        QStringLiteral("wikilink"), QStringLiteral("embed"),
+        QStringLiteral("image"), QStringLiteral("tag")};
     parsed.blocks.reserve(blocks.size());
+    qint64 previousBlockEnd = parsed.frontmatterPresent
+        ? parsed.frontmatterEndByte : 0;
+    qint64 coverageEnd = previousBlockEnd;
+    if (!parsed.frontmatterPresent
+        && expectedRaw.startsWith(QByteArray("\xef\xbb\xbf", 3))) {
+        previousBlockEnd = 3;
+        coverageEnd = 3;
+    }
     int observedWarnings = 0;
+    int observedRuns = 0;
     for (const QJsonValue &value : blocks) {
         if (!value.isObject()) return false;
         const QJsonObject item = value.toObject();
         if (!exactKeys(item, {QStringLiteral("kind"), QStringLiteral("level"),
-                QStringLiteral("text"), QStringLiteral("target"),
-                QStringLiteral("info")})) return false;
+                QStringLiteral("generated"), QStringLiteral("text"),
+                QStringLiteral("target"), QStringLiteral("info"),
+                QStringLiteral("startByte"), QStringLiteral("endByte"),
+                QStringLiteral("textStartByte"), QStringLiteral("textEndByte"),
+                QStringLiteral("runs")})) return false;
         DocumentPreviewBlock block;
         qint64 level = 0;
         if (!boundedString(item, QStringLiteral("kind"), 32, &block.kind)
             || !kinds.contains(block.kind)
             || !boundedInteger(item, QStringLiteral("level"), 0, 16, &level)
+            || !boundedBoolean(item, QStringLiteral("generated"),
+                               &block.generated)
             || !boundedString(item, QStringLiteral("text"),
                               kMaximumPreviewTextBytes, &block.text)
             || !boundedString(item, QStringLiteral("target"),
                               kMaximumValueBytes, &block.target)
             || !boundedString(item, QStringLiteral("info"),
-                              kMaximumValueBytes, &block.info)) return false;
+                              kMaximumValueBytes, &block.info)
+            || !boundedInteger(item, QStringLiteral("startByte"), 0,
+                               sourceBytes, &block.startByte)
+            || !boundedInteger(item, QStringLiteral("endByte"), 0,
+                               sourceBytes, &block.endByte)
+            || !boundedInteger(item, QStringLiteral("textStartByte"), 0,
+                               sourceBytes, &block.textStartByte)
+            || !boundedInteger(item, QStringLiteral("textEndByte"), 0,
+                               sourceBytes, &block.textEndByte)
+            || !item.value(QStringLiteral("runs")).isArray()) return false;
         block.level = static_cast<int>(level);
+        if (block.startByte < previousBlockEnd
+            || block.endByte < block.startByte
+            || block.textStartByte < block.startByte
+            || block.textEndByte < block.textStartByte
+            || block.textEndByte > block.endByte
+            || !validBoundary(block.startByte) || !validBoundary(block.endByte)
+            || !validBoundary(block.textStartByte)
+            || !validBoundary(block.textEndByte)) return false;
+        previousBlockEnd = block.endByte;
+        if (!block.generated) {
+            if (!onlyWhitespace(coverageEnd, block.startByte)) return false;
+            coverageEnd = block.endByte;
+        }
         if ((block.kind == QStringLiteral("heading")
              && (block.level < 1 || block.level > 6))
+            || (block.kind == QStringLiteral("list-item")
+                && (block.level < 1 || block.level > 16))
             || (block.kind != QStringLiteral("heading")
                 && block.kind != QStringLiteral("list-item") && block.level != 0))
             return false;
+        const QJsonArray runs = item.value(QStringLiteral("runs")).toArray();
+        if (runs.size() > kMaximumPreviewRuns - observedRuns) return false;
+        block.runs.reserve(runs.size());
+        qint64 previousRunEnd = block.textStartByte;
+        QString concatenated;
+        for (const QJsonValue &runValue : runs) {
+            if (!runValue.isObject()) return false;
+            const QJsonObject runObject = runValue.toObject();
+            if (!exactKeys(runObject, {QStringLiteral("kind"),
+                    QStringLiteral("text"), QStringLiteral("target"),
+                    QStringLiteral("heading"), QStringLiteral("block"),
+                    QStringLiteral("external"), QStringLiteral("startByte"),
+                    QStringLiteral("endByte"), QStringLiteral("textStartByte"),
+                    QStringLiteral("textEndByte")})) return false;
+            DocumentPreviewRun run;
+            if (!boundedString(runObject, QStringLiteral("kind"), 32, &run.kind)
+                || !runKinds.contains(run.kind)
+                || !boundedString(runObject, QStringLiteral("text"),
+                                  kMaximumPreviewTextBytes, &run.text)
+                || !boundedString(runObject, QStringLiteral("target"),
+                                  kMaximumValueBytes, &run.target)
+                || !boundedString(runObject, QStringLiteral("heading"),
+                                  kMaximumValueBytes, &run.heading)
+                || !boundedString(runObject, QStringLiteral("block"),
+                                  kMaximumValueBytes, &run.block)
+                || !boundedBoolean(runObject, QStringLiteral("external"),
+                                   &run.external)
+                || !boundedInteger(runObject, QStringLiteral("startByte"),
+                                   block.textStartByte, block.textEndByte,
+                                   &run.startByte)
+                || !boundedInteger(runObject, QStringLiteral("endByte"),
+                                   block.textStartByte, block.textEndByte,
+                                   &run.endByte)
+                || !boundedInteger(runObject, QStringLiteral("textStartByte"),
+                                   block.textStartByte, block.textEndByte,
+                                   &run.textStartByte)
+                || !boundedInteger(runObject, QStringLiteral("textEndByte"),
+                                   block.textStartByte, block.textEndByte,
+                                   &run.textEndByte)
+                || run.startByte < previousRunEnd || run.endByte < run.startByte
+                || run.textStartByte < run.startByte
+                || run.textEndByte < run.textStartByte
+                || run.textEndByte > run.endByte
+                || !validBoundary(run.startByte) || !validBoundary(run.endByte)
+                || !validBoundary(run.textStartByte)
+                || !validBoundary(run.textEndByte)) return false;
+            QString sourceRunText;
+            if (!sourceText(run.textStartByte, run.textEndByte, &sourceRunText)
+                || sourceRunText != run.text
+                || run.external != isExternal(run.target)) return false;
+            const bool unlinked = run.kind == QStringLiteral("text")
+                || run.kind == QStringLiteral("emphasis")
+                || run.kind == QStringLiteral("strong")
+                || run.kind == QStringLiteral("code");
+            if ((unlinked && (!run.target.isEmpty() || !run.heading.isEmpty()
+                              || !run.block.isEmpty() || run.external))
+                || (run.kind == QStringLiteral("tag")
+                    && (run.target.isEmpty() || !run.heading.isEmpty()
+                        || !run.block.isEmpty() || run.external))) return false;
+            previousRunEnd = run.endByte;
+            concatenated += run.text;
+            block.runs.append(std::move(run));
+            observedRuns++;
+        }
+        if (block.generated) {
+            if (block.kind != QStringLiteral("warning")
+                || block.startByte != block.endByte
+                || block.textStartByte != block.startByte
+                || block.textEndByte != block.startByte
+                || block.text.isEmpty() || !block.runs.isEmpty()) return false;
+        } else if (block.kind == QStringLiteral("warning")) {
+            return false;
+        } else if (block.kind == QStringLiteral("code")) {
+            QString sourceCode;
+            if (!block.runs.isEmpty()
+                || !sourceText(block.textStartByte, block.textEndByte,
+                               &sourceCode)
+                || sourceCode != block.text) return false;
+        } else if (block.kind == QStringLiteral("rule")) {
+            if (!block.runs.isEmpty() || !block.text.isEmpty()
+                || !block.target.isEmpty() || !block.info.isEmpty()) return false;
+        } else if (concatenated != block.text) {
+            return false;
+        }
+        if (block.kind == QStringLiteral("image")) {
+            if (block.runs.size() != 1
+                || block.runs.first().kind != QStringLiteral("image")
+                || block.target != block.runs.first().target) return false;
+        } else if (!block.target.isEmpty()) {
+            return false;
+        }
+        if (block.kind == QStringLiteral("list-item")) {
+            if (block.info != QStringLiteral("ordered")
+                && block.info != QStringLiteral("unordered")) return false;
+        } else if (block.kind != QStringLiteral("code")
+                   && block.kind != QStringLiteral("admonition")
+                   && block.kind != QStringLiteral("warning")
+                   && !block.info.isEmpty()) return false;
         if (block.kind == QStringLiteral("warning")) observedWarnings++;
         parsed.blocks.append(std::move(block));
     }
-    if (observedWarnings != warningCount) return false;
+    if (observedWarnings != warningCount
+        || !onlyWhitespace(coverageEnd, sourceBytes)) return false;
     parsed.sourceBytes = sourceBytes;
     parsed.warnings = static_cast<int>(warningCount);
     *preview = std::move(parsed);

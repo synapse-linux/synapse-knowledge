@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased — 0.1.0-alpha.3
+## Unreleased — 0.1.0-alpha.4
+
+- Replace normalized AST preview consumption with exact
+  `synapse.doc.presentation/v1` for Editor-approved Markdown bytes.
+- Hide leading frontmatter from visual body blocks and render source-ranged
+  emphasis, strong text, inline code, links, wikilinks, embeds, images and tags
+  through native Qt text formats.
+- Validate every block/run key, UTF-8 boundary, source payload, ordering,
+  non-whitespace body coverage, aggregate bound and external-target flag before
+  presentation.
+- Keep document-provided targets non-activating and out of rich-text tooltips;
+  the GUI still consumes no HTML or remote resource.
+
+## 0.1.0-alpha.3
 
 - Add an embedded, non-HTML-executing Qt preview over exact-major
   `synapse.doc.ast/v1` generated from the current Editor-approved raw bytes.

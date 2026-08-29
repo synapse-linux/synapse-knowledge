@@ -9,11 +9,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPlainTextEdit>
 #include <QTextBrowser>
+#include <QTextCursor>
 #include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -164,8 +166,11 @@ private slots:
         ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
         const QString source = vault + QStringLiteral("/Home.md");
         const QByteArray original(
-            "# Preview Home\n\nLiteral <script>alert(1)</script> remains text.\n\n"
-            "- First item\n\n```c\nint value = 7;\n```\n");
+            "---\ntitle: Preview Metadata\naliases: [Preview]\n---\n"
+            "# **Preview** *Home*\n\n"
+            "Literal <script>alert(1)</script> remains **bold** text with "
+            "[Guide](Guide.md) and [[Architecture|System]].\n\n"
+            "- First `item`\n\n```c\nint value = 7;\n```\n");
         QVERIFY(writeFile(source, original));
 
         LocalizationManager localization;
@@ -185,8 +190,25 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(preview->toPlainText().contains(
             QStringLiteral("Preview Home")), 3000);
         QVERIFY(preview->toPlainText().contains(
-            QStringLiteral("Literal <script>alert(1)</script> remains text.")));
+            QStringLiteral("Literal <script>alert(1)</script> remains bold text")));
         QVERIFY(preview->toPlainText().contains(QStringLiteral("int value = 7;")));
+        QVERIFY(!preview->toPlainText().contains(QStringLiteral("aliases:")));
+        QVERIFY(!preview->toPlainText().contains(QStringLiteral("**Preview**")));
+        QVERIFY(session.preview().frontmatterPresent);
+        QCOMPARE(session.preview().frontmatterTitle,
+                 QStringLiteral("Preview Metadata"));
+        QCOMPARE(session.preview().blocks.first().runs.first().kind,
+                 QStringLiteral("strong"));
+        QTextCursor bold = preview->document()->find(QStringLiteral("bold"));
+        QTextCursor italic = preview->document()->find(QStringLiteral("Home"));
+        QTextCursor code = preview->document()->find(QStringLiteral("item"));
+        QTextCursor link = preview->document()->find(QStringLiteral("Guide"));
+        QVERIFY(!bold.isNull() && bold.charFormat().fontWeight() >= QFont::Bold);
+        QVERIFY(!italic.isNull() && italic.charFormat().fontItalic());
+        QVERIFY(!code.isNull() && code.charFormat().fontFixedPitch());
+        QVERIFY(!link.isNull() && link.charFormat().fontUnderline());
+        QVERIFY(!link.charFormat().isAnchor());
+        QVERIFY(link.charFormat().toolTip().isEmpty());
         QCOMPARE(readFile(source), original);
 
         const QString changed = QStringLiteral(
@@ -202,6 +224,16 @@ private slots:
             && session.preview().sourceSha256 == sha256(changed.toUtf8()), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(preview->toPlainText().contains(
             QStringLiteral("Editor-approved preview")), 3000);
+
+        operation.clear();
+        previewChanged.clear();
+        session.stageDisplayText(QString());
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QTRY_VERIFY_WITH_TIMEOUT(session.previewAvailable()
+            && session.preview().sourceSha256 == sha256(QByteArray()), 10000);
+        QVERIFY(session.preview().blocks.isEmpty());
+        QVERIFY(preview->toPlainText().isEmpty());
         QCOMPARE(readFile(source), original);
     }
 
@@ -227,9 +259,9 @@ private slots:
         const QString capturedPreview = temporary.path() + QStringLiteral("/preview-path");
         const QByteArray script =
             "#!/bin/sh\n"
-            "if [ \"$1\" = view ]; then\n"
+            "if [ \"$1\" = present ]; then\n"
             "  printf '%s\\n' \"$2\" >\"$SYNAPSE_PREVIEW_PATH\"\n"
-            "  printf '%s\\n' '{\"schema\":\"synapse.doc.ast/v2\"}'\n"
+            "  printf '%s\\n' '{\"schema\":\"synapse.doc.presentation/v2\"}'\n"
             "else\n"
             "  exec \"$SYNAPSE_TEST_REAL_DOC\" \"$@\"\n"
             "fi\n";
@@ -281,7 +313,7 @@ private slots:
         const QString fakeDoc = temporary.path() + QStringLiteral("/packet-doc");
         QVERIFY(writeFile(fakeDoc, QByteArray(
             "#!/bin/sh\n"
-            "if [ \"$1\" = view ] && [ -f \"$SYNAPSE_DOC_PACKET\" ]; then\n"
+            "if [ \"$1\" = present ] && [ -f \"$SYNAPSE_DOC_PACKET\" ]; then\n"
             "  exec /usr/bin/cat \"$SYNAPSE_DOC_PACKET\"\n"
             "else\n"
             "  exec \"$SYNAPSE_TEST_REAL_DOC\" \"$@\"\n"
@@ -302,25 +334,48 @@ private slots:
 
         QSignalSpy operation(&session, &KnowledgeSession::operationFinished);
         QSignalSpy previewChanged(&session, &KnowledgeSession::previewChanged);
-        for (int round = 0; round < 70; ++round) {
+        for (int round = 0; round < 75; ++round) {
             const QByteArray raw = QStringLiteral("# Round %1 🚀\n").arg(round).toUtf8();
-            QJsonObject block{{QStringLiteral("kind"), QStringLiteral("paragraph")},
-                {QStringLiteral("level"), 0},
-                {QStringLiteral("text"), QStringLiteral("content")},
+            const QString text = QStringLiteral("Round %1 🚀").arg(round);
+            const int textEnd = raw.size() - 1;
+            QJsonObject run{{QStringLiteral("kind"), QStringLiteral("text")},
+                {QStringLiteral("text"), text},
                 {QStringLiteral("target"), QString()},
-                {QStringLiteral("info"), QString()}};
+                {QStringLiteral("heading"), QString()},
+                {QStringLiteral("block"), QString()},
+                {QStringLiteral("external"), false},
+                {QStringLiteral("startByte"), 2},
+                {QStringLiteral("endByte"), textEnd},
+                {QStringLiteral("textStartByte"), 2},
+                {QStringLiteral("textEndByte"), textEnd}};
+            QJsonObject block{{QStringLiteral("kind"), QStringLiteral("heading")},
+                {QStringLiteral("level"), 1},
+                {QStringLiteral("generated"), false},
+                {QStringLiteral("text"), text},
+                {QStringLiteral("target"), QString()},
+                {QStringLiteral("info"), QString()},
+                {QStringLiteral("startByte"), 0},
+                {QStringLiteral("endByte"), raw.size()},
+                {QStringLiteral("textStartByte"), 2},
+                {QStringLiteral("textEndByte"), textEnd},
+                {QStringLiteral("runs"), QJsonArray{run}}};
+            QJsonObject frontmatter{{QStringLiteral("present"), false},
+                {QStringLiteral("startByte"), 0},
+                {QStringLiteral("endByte"), 0},
+                {QStringLiteral("title"), QString()}};
             QJsonObject packet{{QStringLiteral("schema"),
-                                QStringLiteral("synapse.doc.ast/v1")},
+                                QStringLiteral("synapse.doc.presentation/v1")},
                 {QStringLiteral("format"), QStringLiteral("markdown")},
                 {QStringLiteral("title"), QStringLiteral("Round")},
                 {QStringLiteral("sourceSha256"), sha256(raw)},
                 {QStringLiteral("sourceBytes"), raw.size()},
+                {QStringLiteral("frontmatter"), frontmatter},
                 {QStringLiteral("warnings"), 0},
                 {QStringLiteral("blocks"), QJsonArray{block}}};
-            switch (round % 7) {
+            switch (round % 15) {
             case 0:
                 packet.insert(QStringLiteral("schema"),
-                              QStringLiteral("synapse.doc.ast/v2"));
+                              QStringLiteral("synapse.doc.presentation/v2"));
                 break;
             case 1:
                 packet.insert(QStringLiteral("unexpected"), true);
@@ -333,17 +388,53 @@ private slots:
                 packet.insert(QStringLiteral("blocks"), QJsonArray{block});
                 break;
             case 4:
-                block.insert(QStringLiteral("kind"), QStringLiteral("heading"));
                 block.insert(QStringLiteral("level"), 0);
                 packet.insert(QStringLiteral("blocks"), QJsonArray{block});
                 break;
             case 5:
-                block.insert(QStringLiteral("kind"), QStringLiteral("warning"));
+                block.insert(QStringLiteral("unexpected"), QStringLiteral("value"));
                 packet.insert(QStringLiteral("blocks"), QJsonArray{block});
                 break;
             case 6:
-                block.insert(QStringLiteral("unexpected"), QStringLiteral("value"));
+                run.insert(QStringLiteral("kind"), QStringLiteral("raw-html"));
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
                 packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 7:
+                run.insert(QStringLiteral("unexpected"), true);
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 8:
+                run.insert(QStringLiteral("text"), QStringLiteral("stale"));
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 9:
+                run.insert(QStringLiteral("textEndByte"), textEnd - 1);
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 10:
+                block.insert(QStringLiteral("generated"), true);
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 11:
+                frontmatter.insert(QStringLiteral("present"), true);
+                frontmatter.insert(QStringLiteral("endByte"), 1);
+                packet.insert(QStringLiteral("frontmatter"), frontmatter);
+                break;
+            case 12:
+                run.insert(QStringLiteral("external"), true);
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 13:
+                block.insert(QStringLiteral("text"), QStringLiteral("mismatch"));
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 14:
+                packet.insert(QStringLiteral("blocks"), QJsonArray());
                 break;
             }
             QVERIFY(writeFile(packetPath,

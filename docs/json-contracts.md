@@ -60,14 +60,23 @@ bound to the validated `synapse-doc --version` identity and reparsed from
 Markdown whenever the source digest changes. It never accepts a best-effort or
 partially understood parser response.
 
-## Consumed `synapse.doc.ast/v1`
+## Consumed `synapse.doc.presentation/v1`
 
-The optional Qt preview accepts only a Markdown AST whose source byte count and
-SHA-256 exactly match the current raw bytes already approved by Synapse Editor.
-The root and every typed block use exact key sets. Unknown kinds, invalid heading
-levels, excessive strings, inconsistent warning counts and stale packets are
-rejected. The GUI converts typed blocks to native Qt text formatting; it does not
-consume document-provided HTML or executable content.
+The optional Qt preview accepts only a Markdown presentation whose source byte
+count and SHA-256 exactly match the current raw bytes already approved by Synapse
+Editor. Root, frontmatter, blocks and inline runs use exact key sets. Every
+half-open byte range must be ordered, bounded, aligned to a UTF-8 boundary and
+contained by its parent. Every run's text must decode byte-for-byte from its
+reported source payload range; block display text must equal the ordered run
+text. Non-whitespace source outside frontmatter must be covered by an ordered
+non-generated block range, preventing a source-matching packet from silently
+omitting body content. Generated warnings are the sole zero-range blocks.
+
+Unknown kinds, invalid levels, overlapping ranges, excessive strings/counts,
+incorrect external flags, inconsistent warning counts and stale packets are
+rejected. Frontmatter is validated but excluded from visual body blocks. Qt maps
+only the typed roles to native character formats. Source targets never become
+anchors, rich-text tooltips, HTML or executable content.
 
 ## Consumed `synapse.chart.view/v1`
 

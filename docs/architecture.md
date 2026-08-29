@@ -17,7 +17,7 @@ typed notes + source-ranged references
       │ bounded sorted path/basename/alias resolution
       ├──────────────► inspect/notes/backlinks ──► Qt 6 presentation
       ▼                                              │ Editor-approved raw bytes
-synapse.knowledge.graph/v1 ─────► Synapse Chart      ├──► Synapse Doc AST preview
+synapse.knowledge.graph/v1 ─────► Synapse Chart      ├──► Synapse Doc presentation
       ▲                         interactive view      ▼
       └──── bounded local scope               Synapse Editor contracts
                                                preview/history/watch/write
@@ -96,12 +96,19 @@ closed.
 A preview request snapshots only the raw bytes already accepted by Synapse
 Editor, writes them mode `0600` below an owned mode-`0700` temporary directory and
 invokes Synapse Doc with fixed direct argv. The GUI accepts only exact
-`synapse.doc.ast/v1`, requires `format=markdown`, verifies the packet's source
-size and SHA-256 against that snapshot, bounds every block and rejects unknown
-block kinds. A small Qt presentation adapter maps those typed blocks to native
-text formats. It does not parse Markdown, consume raw HTML, execute scripts or
-load document resources. The temporary source is removed after the provider
-completes; a newer edit supersedes any stale preview result.
+`synapse.doc.presentation/v1`, requires `format=markdown`, verifies the packet's
+source size and SHA-256 against that snapshot, and validates exact frontmatter,
+block and inline-run shapes. Every range must be ordered, UTF-8-boundary aligned
+and contained by its parent; every run's displayed text must equal its reported
+source payload bytes. Ordered non-generated blocks must cover every
+non-whitespace body byte, so a hash-matching provider cannot omit visible source.
+Frontmatter is excluded from visual body blocks.
+
+A small Qt adapter maps only the validated roles to native block and character
+formats. It does not parse Markdown, consume raw HTML, activate source links,
+turn targets into rich-text tooltips, execute scripts or load document resources.
+The temporary source is removed after the provider completes; a newer edit
+supersedes any stale preview result.
 
 The graph action is available only for a saved, non-conflicted note. Knowledge
 produces a depth-2 local `synapse.knowledge.graph/v1`; the host validates its
@@ -145,7 +152,7 @@ installed above it. Unknown or malformed requests select `en_US`. RTL locale
 selection changes widget layout direction but never provider argv, JSON keys,
 note IDs or paths.
 
-This Alpha 3 branch has complete source text only for `en_US`; the other 63
+This Alpha 4 branch has complete source text only for `en_US`; the other 63
 catalogs are generated as explicitly unfinished fallback catalogs. Human
 translation and visual review remain required before production completeness can
 be claimed.

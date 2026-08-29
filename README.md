@@ -39,8 +39,11 @@ edited range; newly inserted line endings follow the document's dominant form.
 After a successful save, Synapse Knowledge refreshes its disposable index and
 reloads the authoritative note contract. The preview writes only the current
 Editor-approved bytes to a private temporary file, consumes exact
-`synapse.doc.ast/v1`, verifies its source hash and renders typed blocks with native
-Qt text primitives. It never interprets Markdown or executes raw HTML.
+`synapse.doc.presentation/v1`, verifies source hash, byte ranges and inline source
+payloads, then renders typed blocks and runs with native Qt text primitives.
+Leading frontmatter is metadata rather than visual body text. The GUI never
+interprets Markdown, activates document links, creates rich-text tooltips from
+source targets or executes raw HTML.
 
 The graph action is disabled while edits are pending. It requests a depth-2 local
 `synapse.knowledge.graph/v1` projection for the selected saved note, stores the
@@ -55,7 +58,8 @@ The first graphical slice provides:
 - source editing, Editor-backed undo/redo and conflict-safe save;
 - typed invalid-note and external-conflict banners;
 - backlinks with navigation to their relative source notes;
-- a non-executing native preview over Synapse Doc's typed Markdown AST;
+- a non-executing native preview over Synapse Doc's source-ranged Markdown
+  presentation contract;
 - bounded local interactive graphs launched only through Synapse Chart;
 - direct-argv, timeout-bound provider processes with exact-major validation;
 - 64 selectable pinned GUI locale IDs with deterministic `en_US` per-message
@@ -63,9 +67,9 @@ The first graphical slice provides:
 
 Only the `en_US` catalog is translated in this development branch. The other 63
 catalogs are deliberately unfinished and fall back to English; translation
-coverage must not be described as production-complete. Inline Markdown styling,
-note creation/rename, attachment workflows and full-text search remain later
-independently gated GUI capabilities.
+coverage must not be described as production-complete. Nested/extended Markdown
+presentation, note creation/rename, attachment workflows and full-text search
+remain later independently gated GUI capabilities.
 
 ## Disposable incremental index
 
@@ -105,8 +109,9 @@ unchanged refresh.
   `--scope NOTE --depth 0..8` projections.
 - Up to 512 MiB aggregate Markdown, 64 directory levels, 32 MiB per parser
   contract and a 2 GiB derived database ceiling.
-- Native preview inherits Synapse Doc's 8 MiB source and 65,536-block bounds;
-  larger Editor-readable notes remain editable with an explicit unavailable preview.
+- Native preview inherits Synapse Doc's 8 MiB source, 32,768-block,
+  262,144-inline-run and 32 MiB JSON bounds; larger Editor-readable notes remain
+  editable with an explicit unavailable preview.
 - Stable note identity is the case-sensitive normalized vault-relative path.
 - Exact path resolution wins; basename and aliases must resolve uniquely.
 - External URLs and attachments remain typed but are not note graph edges.
