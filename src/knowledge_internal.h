@@ -19,6 +19,9 @@
 #define SK_CHILD_OUTPUT_LIMIT (32U * 1024U * 1024U)
 #define SK_OUTPUT_LIMIT (64U * 1024U * 1024U)
 #define SK_CHILD_TIMEOUT_MS 5000
+#define SK_INDEX_CONTRACT_LIMIT SK_CHILD_OUTPUT_LIMIT
+#define SK_INDEX_DATABASE_LIMIT (2ULL * 1024ULL * 1024ULL * 1024ULL)
+#define SK_DOC_IDENTITY_LIMIT 127U
 
 typedef enum {
     SK_LINK_WIKILINK,
@@ -35,6 +38,20 @@ typedef enum {
     SK_REF_EXTERNAL,
     SK_REF_ATTACHMENT
 } sk_reference_status;
+
+typedef enum {
+    SK_INDEX_AUTO,
+    SK_INDEX_DISABLED,
+    SK_INDEX_REQUIRED,
+    SK_INDEX_REBUILD
+} sk_index_mode;
+
+typedef struct {
+    int persistent;
+    size_t reused_notes;
+    size_t refreshed_notes;
+    size_t removed_notes;
+} sk_index_stats;
 
 typedef struct {
     char *id;
@@ -86,8 +103,22 @@ typedef struct {
 
 void sk_vault_init(sk_vault *vault);
 void sk_vault_free(sk_vault *vault);
-int sk_vault_load(const char *root, int allow_invalid, sk_vault *vault,
+int sk_vault_load(const char *root, int allow_invalid, sk_index_mode index_mode,
+                  sk_index_stats *index_stats, sk_vault *vault,
                   char *error, size_t error_size);
+int sk_index_load_contracts(sk_vault *vault, int allow_invalid,
+                            sk_index_mode index_mode, sk_index_stats *stats,
+                            char *error, size_t error_size);
+int sk_note_load_contract(sk_vault *vault, size_t note_index, const char *data,
+                          size_t size, char *error, size_t error_size);
+int sk_note_parse_fresh(sk_vault *vault, size_t note_index, int allow_invalid,
+                        char **contract_out, size_t *contract_size_out,
+                        char *error, size_t error_size);
+int sk_note_load_cached_invalid(sk_vault *vault, size_t note_index,
+                                char *error, size_t error_size);
+int sk_doc_binary_validate(char *error, size_t error_size);
+int sk_doc_identity(char output[SK_DOC_IDENTITY_LIMIT + 1U],
+                    char *error, size_t error_size);
 int sk_find_note_query(const sk_vault *vault, const char *query, size_t *index_out,
                        char *error, size_t error_size);
 int sk_resolve_all(sk_vault *vault, char *error, size_t error_size);
@@ -99,6 +130,8 @@ int sk_run_capture(char *const arguments[], char **output, size_t *size_out,
                    int timeout_ms, char *error, size_t error_size);
 
 char *sk_inspect_json(const sk_vault *vault, size_t *size_out);
+char *sk_index_json(const sk_vault *vault, const sk_index_stats *stats,
+                    size_t *size_out);
 char *sk_graph_json(const sk_vault *vault, size_t scope_index, unsigned depth,
                     size_t *size_out, char *error, size_t error_size);
 char *sk_backlinks_json(const sk_vault *vault, size_t note_index, size_t *size_out);

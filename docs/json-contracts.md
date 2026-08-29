@@ -1,22 +1,42 @@
 # JSON contracts
 
-All schema majors are exact. Absolute vault paths are absent from every output.
+All schema majors are exact. Absolute vault and derived-index paths are absent
+from every output.
+
+## `synapse.knowledge.index/v1`
+
+Result of one persistent incremental refresh. The root contains only:
+
+- `schema`: exact value `synapse.knowledge.index/v1`;
+- `vaultSha256`: deterministic digest of ordered relative note IDs and source
+  digests;
+- `summary`: bounded counts for `notes`, `sourceBytes`, `refreshedNotes`,
+  `reusedNotes`, `removedNotes` and `invalidNotes`.
+
+`refreshedNotes` counts new or content-changed sources submitted to Synapse Doc
+in this generation, including explicitly accepted invalid notes. `reusedNotes`
+counts source-identical cached contracts that were revalidated. `removedNotes`
+counts stale relative identities deleted in the same transaction. The three
+transition counts describe this refresh, not user-authored state.
 
 ## `synapse.knowledge.inspect/v1`
 
 Read-only summary containing `vaultSha256` and bounded counts for notes, source
 bytes, references, resolution states, metadata, explicitly invalid notes,
-skipped symlinks and skipped control directories.
+skipped symlinks and skipped control directories. Its shape and bytes are
+independent of whether parser packets came from the persistent index or a
+memory-only scan.
 
 ## `synapse.knowledge.graph/v1`
 
 Deterministic global or bounded local note graph. `scope` is empty for a global
 graph or contains the exact selected note ID; `depth` is zero globally and 0–8
-for a local undirected-neighbor projection. Nodes use normalized vault-relative path IDs and
-contain title, source hash/bytes, parse `status`, aliases and tags. Edges contain resolved source
-and destination IDs plus the number of source occurrences. Missing and ambiguous
-references remain in `unresolved` with source ranges and bounded candidates.
-External links, attachments and self-references do not become graph edges.
+for a local undirected-neighbor projection. Nodes use normalized vault-relative
+path IDs and contain title, source hash/bytes, parse `status`, aliases and tags.
+Edges contain resolved source and destination IDs plus the number of source
+occurrences. Missing and ambiguous references remain in `unresolved` with
+source ranges and bounded candidates. External links, attachments and
+self-references do not become graph edges.
 
 ## `synapse.knowledge.backlinks/v1`
 
@@ -27,5 +47,7 @@ half-open byte range in the source Markdown file.
 ## Consumed `synapse.doc.links/v1`
 
 Synapse Knowledge accepts only the exact major and validates source size, hash,
-metadata, typed link fields and byte ranges. It does not accept a best-effort or
+metadata, typed link fields and byte ranges. Cached packets are additionally
+bound to the validated `synapse-doc --version` identity and reparsed from
+Markdown whenever the source digest changes. It never accepts a best-effort or
 partially understood parser response.

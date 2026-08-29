@@ -44,6 +44,36 @@ static void reference_counts(const sk_vault *vault, size_t counts[6]) {
             counts[vault->references[i].status]++;
 }
 
+char *sk_index_json(const sk_vault *vault, const sk_index_stats *stats,
+                    size_t *size_out) {
+    if (!vault || !stats || !stats->persistent) return NULL;
+    json_object *root = json_object_new_object();
+    json_object *summary = json_object_new_object();
+    if (!root || !summary) {
+        if (root) json_object_put(root);
+        if (summary) json_object_put(summary);
+        return NULL;
+    }
+    json_object_object_add(root, "schema",
+                           json_object_new_string("synapse.knowledge.index/v1"));
+    json_object_object_add(root, "vaultSha256",
+                           json_object_new_string(vault->vault_sha256));
+    json_object_object_add(summary, "notes",
+                           json_object_new_int64((int64_t)vault->note_count));
+    json_object_object_add(summary, "sourceBytes",
+                           json_object_new_int64((int64_t)vault->total_source_bytes));
+    json_object_object_add(summary, "refreshedNotes",
+                           json_object_new_int64((int64_t)stats->refreshed_notes));
+    json_object_object_add(summary, "reusedNotes",
+                           json_object_new_int64((int64_t)stats->reused_notes));
+    json_object_object_add(summary, "removedNotes",
+                           json_object_new_int64((int64_t)stats->removed_notes));
+    json_object_object_add(summary, "invalidNotes",
+                           json_object_new_int64((int64_t)vault->invalid_note_count));
+    json_object_object_add(root, "summary", summary);
+    return serialize(root, size_out);
+}
+
 char *sk_inspect_json(const sk_vault *vault, size_t *size_out) {
     size_t counts[6]; reference_counts(vault, counts);
     json_object *root = json_object_new_object();

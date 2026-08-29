@@ -12,3 +12,8 @@
   of derived artifacts.
 - Add explicit `--allow-invalid` recovery that retains rejected files as hashed
   invalid nodes without inventing links or hiding incompleteness.
+- Add a private, disposable SQLite parser-contract index with atomic incremental
+  refresh, source-hash validation, stale-note removal and explicit rebuild.
+- Add `synapse.knowledge.index/v1`, `index`, `--no-index` and `--rebuild-index`.
+- Replace whole-vault candidate scans with deterministic sorted path, basename
+  and alias resolver indexes.

@@ -12,14 +12,19 @@ typedef enum { OUTPUT_TEXT, OUTPUT_JSON } output_format;
 
 static void usage(FILE *output) {
     fputs("Usage:\n"
-          "  synapse-knowledge inspect VAULT [--allow-invalid] [--format text|json]\n"
+          "  synapse-knowledge index VAULT [--allow-invalid] [--rebuild-index]\n"
+          "                              [--format text|json]\n"
+          "  synapse-knowledge inspect VAULT [--allow-invalid] [--no-index]\n"
+          "                                [--rebuild-index] [--format text|json]\n"
           "  synapse-knowledge graph VAULT [--scope NOTE] [--depth 0..8]\n"
-          "                                [--allow-invalid] [--format text|json]\n"
+          "                                [--allow-invalid] [--no-index]\n"
+          "                                [--rebuild-index] [--format text|json]\n"
           "  synapse-knowledge backlinks VAULT NOTE [--allow-invalid]\n"
-          "                                            [--format text|json]\n"
+          "                                [--no-index] [--rebuild-index]\n"
+          "                                [--format text|json]\n"
           "\n"
-          "Read-only bounded Markdown vault inventory. Parsing is delegated to\n"
-          "Synapse Doc through its exact synapse.doc.links/v1 contract.\n",
+          "Read-only bounded Markdown vault inventory with a disposable derived\n"
+          "index. Parsing is delegated through synapse.doc.links/v1.\n",
           output);
 }
 
@@ -30,22 +35,35 @@ static int parse_format(const char *value, output_format *format) {
     return 0;
 }
 
+static int parse_index_option(const char *value, sk_index_mode *mode) {
+    if (strcmp(value, "--no-index") == 0) {
+        if (*mode == SK_INDEX_REBUILD || *mode == SK_INDEX_REQUIRED) return -1;
+        *mode = SK_INDEX_DISABLED;
+    } else if (strcmp(value, "--rebuild-index") == 0) {
+        if (*mode == SK_INDEX_DISABLED) return -1;
+        *mode = SK_INDEX_REBUILD;
+    } else return -1;
+    return 0;
+}
+
 static int command_options(int argc, char **argv, int start, output_format *format,
-                           int *allow_invalid) {
+                           int *allow_invalid, sk_index_mode *index_mode) {
     *format = OUTPUT_TEXT;
     *allow_invalid = 0;
     for (int i = start; i < argc; i++) {
         if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
             if (parse_format(argv[++i], format) != 0) return -1;
         } else if (strcmp(argv[i], "--allow-invalid") == 0) *allow_invalid = 1;
-        else return -1;
+        else if (parse_index_option(argv[i], index_mode) != 0) return -1;
     }
     return 0;
 }
 
-static int load_vault(const char *path, int allow_invalid, sk_vault *vault) {
+static int load_vault(const char *path, int allow_invalid, sk_index_mode index_mode,
+                      sk_index_stats *stats, sk_vault *vault) {
     char error[512] = {0};
-    if (sk_vault_load(path, allow_invalid, vault, error, sizeof(error)) != 0) {
+    if (sk_vault_load(path, allow_invalid, index_mode, stats, vault,
+                      error, sizeof(error)) != 0) {
         fprintf(stderr, "synapse-knowledge: %s\n",
                 error[0] ? error : "cannot index Markdown vault");
         return -1;
@@ -59,13 +77,40 @@ static void write_json(char *json, size_t size) {
     free(json);
 }
 
+static int command_index(int argc, char **argv) {
+    if (argc < 3) return 2;
+    output_format format;
+    int allow_invalid = 0;
+    sk_index_mode index_mode = SK_INDEX_REQUIRED;
+    if (command_options(argc, argv, 3, &format, &allow_invalid, &index_mode) != 0
+        || index_mode == SK_INDEX_DISABLED) return 2;
+    sk_vault vault; sk_vault_init(&vault);
+    sk_index_stats stats = {0};
+    if (load_vault(argv[2], allow_invalid, index_mode, &stats, &vault) != 0) return 1;
+    if (format == OUTPUT_JSON) {
+        size_t size = 0;
+        char *json = sk_index_json(&vault, &stats, &size);
+        if (!json) { sk_vault_free(&vault); return 1; }
+        write_json(json, size);
+    } else {
+        printf("Knowledge index: %zu notes, %zu refreshed, %zu reused, %zu removed, %zu invalid\n",
+               vault.note_count, stats.refreshed_notes, stats.reused_notes,
+               stats.removed_notes, vault.invalid_note_count);
+    }
+    sk_vault_free(&vault);
+    return 0;
+}
+
 static int command_inspect(int argc, char **argv) {
     if (argc < 3) return 2;
     output_format format;
     int allow_invalid = 0;
-    if (command_options(argc, argv, 3, &format, &allow_invalid) != 0) return 2;
+    sk_index_mode index_mode = SK_INDEX_AUTO;
+    if (command_options(argc, argv, 3, &format, &allow_invalid, &index_mode) != 0)
+        return 2;
     sk_vault vault; sk_vault_init(&vault);
-    if (load_vault(argv[2], allow_invalid, &vault) != 0) return 1;
+    sk_index_stats stats = {0};
+    if (load_vault(argv[2], allow_invalid, index_mode, &stats, &vault) != 0) return 1;
     if (format == OUTPUT_JSON) {
         size_t size = 0;
         char *json = sk_inspect_json(&vault, &size);
@@ -91,6 +136,7 @@ static int command_graph(int argc, char **argv) {
     const char *scope = NULL;
     unsigned depth = 1;
     int allow_invalid = 0;
+    sk_index_mode index_mode = SK_INDEX_AUTO;
     for (int i = 3; i < argc; i++) {
         if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
             if (parse_format(argv[++i], &format) != 0) return 2;
@@ -103,11 +149,12 @@ static int command_graph(int argc, char **argv) {
             unsigned long value = strtoul(argv[++i], &end, 10);
             if (!end || *end || value > SK_GRAPH_MAX_DEPTH) return 2;
             depth = (unsigned)value;
-        } else return 2;
+        } else if (parse_index_option(argv[i], &index_mode) != 0) return 2;
     }
     if (!scope && depth != 1U) return 2;
     sk_vault vault; sk_vault_init(&vault);
-    if (load_vault(argv[2], allow_invalid, &vault) != 0) return 1;
+    sk_index_stats stats = {0};
+    if (load_vault(argv[2], allow_invalid, index_mode, &stats, &vault) != 0) return 1;
     size_t scope_index = SIZE_MAX;
     char error[256] = {0};
     if (scope && sk_find_note_query(&vault, scope, &scope_index,
@@ -139,9 +186,12 @@ static int command_backlinks(int argc, char **argv) {
     if (argc < 4) return 2;
     output_format format;
     int allow_invalid = 0;
-    if (command_options(argc, argv, 4, &format, &allow_invalid) != 0) return 2;
+    sk_index_mode index_mode = SK_INDEX_AUTO;
+    if (command_options(argc, argv, 4, &format, &allow_invalid, &index_mode) != 0)
+        return 2;
     sk_vault vault; sk_vault_init(&vault);
-    if (load_vault(argv[2], allow_invalid, &vault) != 0) return 1;
+    sk_index_stats stats = {0};
+    if (load_vault(argv[2], allow_invalid, index_mode, &stats, &vault) != 0) return 1;
     char error[256] = {0};
     size_t note_index = 0;
     if (sk_find_note_query(&vault, argv[3], &note_index, error, sizeof(error)) != 0) {
@@ -177,7 +227,9 @@ int main(int argc, char **argv) {
         return 0;
     }
     int result = 2;
-    if (argc >= 2 && strcmp(argv[1], "inspect") == 0)
+    if (argc >= 2 && strcmp(argv[1], "index") == 0)
+        result = command_index(argc, argv);
+    else if (argc >= 2 && strcmp(argv[1], "inspect") == 0)
         result = command_inspect(argc, argv);
     else if (argc >= 2 && strcmp(argv[1], "graph") == 0)
         result = command_graph(argc, argv);

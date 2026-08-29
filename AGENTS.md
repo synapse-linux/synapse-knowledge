@@ -11,6 +11,8 @@
   rules deterministic and report missing or ambiguous targets explicitly.
 - Indexes and graph artifacts are derived and disposable. Markdown files and
   attachments remain authoritative; read-only commands never mutate the vault.
+  Persistent indexes must be private, schema-versioned, transactionally rebuilt,
+  content-hash validated and free of absolute vault paths.
 - Keep knowledge-domain notes, links, aliases, tags and resolution states typed.
   Chart presentation is delegated through a versioned graph contract; do not
   duplicate chart layout or renderer code.

@@ -300,6 +300,99 @@ static json_object *parse_json_exact(const char *data, size_t size) {
     return root;
 }
 
+static int copy_json_member(json_object *destination, json_object *source,
+                            const char *key) {
+    json_object *value = NULL;
+    if (!json_object_object_get_ex(source, key, &value)) return -1;
+    json_object_object_add(destination, key, json_object_get(value));
+    return 0;
+}
+
+static json_object *copy_json_array_fields(json_object *source,
+                                           const char *const *fields,
+                                           size_t field_count) {
+    if (!json_object_is_type(source, json_type_array)) return NULL;
+    json_object *copy = json_object_new_array();
+    if (!copy) return NULL;
+    size_t count = json_object_array_length(source);
+    for (size_t i = 0; i < count; i++) {
+        json_object *item = json_object_array_get_idx(source, i);
+        json_object *item_copy = json_object_new_object();
+        if (!item || !item_copy) {
+            if (item_copy) json_object_put(item_copy);
+            json_object_put(copy);
+            return NULL;
+        }
+        for (size_t j = 0; j < field_count; j++) {
+            if (copy_json_member(item_copy, item, fields[j]) != 0) {
+                json_object_put(item_copy);
+                json_object_put(copy);
+                return NULL;
+            }
+        }
+        json_object_array_add(copy, item_copy);
+    }
+    return copy;
+}
+
+static char *normalized_contract(const char *data, size_t size, size_t *size_out) {
+    static const char *alias_fields[] = {"value", "startByte", "endByte"};
+    static const char *tag_fields[] = {
+        "value", "source", "startByte", "endByte"
+    };
+    static const char *link_fields[] = {
+        "kind", "target", "heading", "block", "label", "external",
+        "startByte", "endByte"
+    };
+    json_object *source = parse_json_exact(data, size);
+    json_object *root = json_object_new_object();
+    json_object *source_frontmatter = NULL, *source_aliases = NULL;
+    json_object *source_tags = NULL, *source_links = NULL;
+    json_object *frontmatter = json_object_new_object();
+    json_object *aliases = NULL, *tags = NULL, *links = NULL;
+    if (!source || !root || !frontmatter
+        || !json_object_object_get_ex(source, "frontmatter", &source_frontmatter)
+        || !json_object_object_get_ex(source_frontmatter, "aliases", &source_aliases)
+        || !json_object_object_get_ex(source, "tags", &source_tags)
+        || !json_object_object_get_ex(source, "links", &source_links)) goto fail;
+    aliases = copy_json_array_fields(source_aliases, alias_fields,
+                                     sizeof(alias_fields) / sizeof(alias_fields[0]));
+    tags = copy_json_array_fields(source_tags, tag_fields,
+                                  sizeof(tag_fields) / sizeof(tag_fields[0]));
+    links = copy_json_array_fields(source_links, link_fields,
+                                   sizeof(link_fields) / sizeof(link_fields[0]));
+    if (!aliases || !tags || !links
+        || copy_json_member(root, source, "schema") != 0
+        || copy_json_member(root, source, "format") != 0
+        || copy_json_member(root, source, "sourceSha256") != 0
+        || copy_json_member(root, source, "sourceBytes") != 0
+        || copy_json_member(frontmatter, source_frontmatter, "present") != 0
+        || copy_json_member(frontmatter, source_frontmatter, "title") != 0) goto fail;
+    json_object_object_add(frontmatter, "aliases", aliases); aliases = NULL;
+    json_object_object_add(root, "frontmatter", frontmatter); frontmatter = NULL;
+    json_object_object_add(root, "tags", tags); tags = NULL;
+    json_object_object_add(root, "links", links); links = NULL;
+    const char *text = json_object_to_json_string_ext(
+        root, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
+    size_t output_size = strlen(text);
+    if (output_size == 0 || output_size > SK_INDEX_CONTRACT_LIMIT) goto fail;
+    char *output = malloc(output_size + 1U);
+    if (!output) goto fail;
+    memcpy(output, text, output_size + 1U);
+    *size_out = output_size;
+    json_object_put(root);
+    json_object_put(source);
+    return output;
+fail:
+    if (links) json_object_put(links);
+    if (tags) json_object_put(tags);
+    if (aliases) json_object_put(aliases);
+    if (frontmatter) json_object_put(frontmatter);
+    if (root) json_object_put(root);
+    if (source) json_object_put(source);
+    return NULL;
+}
+
 static const char *json_string_required(json_object *owner, const char *key, size_t limit) {
     json_object *value = NULL;
     if (!json_object_object_get_ex(owner, key, &value)
@@ -369,7 +462,9 @@ static int parse_aliases(sk_note *note, json_object *frontmatter, size_t source_
     for (size_t i = 0; i < count; i++) {
         json_object *item = json_object_array_get_idx(aliases, i);
         const char *value = item ? json_string_required(item, "value", SK_VALUE_LIMIT) : NULL;
-        if (!value || !valid_source_range(item, source_bytes)
+        if (!value || !json_object_is_type(item, json_type_object)
+            || json_object_object_length(item) != 3
+            || !valid_source_range(item, source_bytes)
             || add_note_value(&note->aliases, &note->alias_count,
                                      &note->alias_capacity, value,
                                      error, error_size) != 0) return -1;
@@ -388,7 +483,8 @@ static int parse_tags(sk_note *note, json_object *root, size_t source_bytes,
         json_object *item = json_object_array_get_idx(tags, i);
         const char *value = item ? json_string_required(item, "value", SK_VALUE_LIMIT) : NULL;
         const char *source = item ? json_string_required(item, "source", 32) : NULL;
-        if (!value || !source
+        if (!value || !source || !json_object_is_type(item, json_type_object)
+            || json_object_object_length(item) != 4
             || (strcmp(source, "frontmatter") != 0 && strcmp(source, "inline") != 0)
             || !valid_source_range(item, source_bytes)
             || add_note_value(&note->tags, &note->tag_count, &note->tag_capacity,
@@ -417,6 +513,8 @@ static int add_reference(sk_vault *vault, size_t source_index, json_object *item
     size_t start = 0, end = 0;
     sk_link_kind kind;
     if (!kind_text || !target || !heading || !block || !label
+        || !json_object_is_type(item, json_type_object)
+        || json_object_object_length(item) != 8
         || parse_link_kind(kind_text, &kind) != 0
         || !json_object_object_get_ex(item, "external", &external_object)
         || !json_object_is_type(external_object, json_type_boolean)
@@ -453,8 +551,8 @@ static int add_reference(sk_vault *vault, size_t source_index, json_object *item
     return 0;
 }
 
-static int parse_note_contract(sk_vault *vault, size_t note_index, const char *data,
-                               size_t size, char *error, size_t error_size) {
+int sk_note_load_contract(sk_vault *vault, size_t note_index, const char *data,
+                          size_t size, char *error, size_t error_size) {
     json_object *root = parse_json_exact(data, size);
     if (!root) {
         set_error(error, error_size, "Synapse Doc returned invalid JSON");
@@ -465,14 +563,17 @@ static int parse_note_contract(sk_vault *vault, size_t note_index, const char *d
     const char *hash = json_string_required(root, "sourceSha256", 64);
     size_t source_bytes = 0;
     json_object *frontmatter = NULL, *links = NULL, *present = NULL;
-    int valid = schema && strcmp(schema, "synapse.doc.links/v1") == 0
+    int valid = json_object_object_length(root) == 7
+                && schema && strcmp(schema, "synapse.doc.links/v1") == 0
                 && format && strcmp(format, "markdown") == 0
                 && valid_sha256(hash)
+                && strcmp(hash, vault->notes[note_index].source_sha256) == 0
                 && json_size_required(root, "sourceBytes", SK_TOTAL_SOURCE_LIMIT,
                                       &source_bytes) == 0
                 && source_bytes == vault->notes[note_index].source_bytes
                 && json_object_object_get_ex(root, "frontmatter", &frontmatter)
                 && json_object_is_type(frontmatter, json_type_object)
+                && json_object_object_length(frontmatter) == 3
                 && json_object_object_get_ex(frontmatter, "present", &present)
                 && json_object_is_type(present, json_type_boolean)
                 && json_object_object_get_ex(root, "links", &links)
@@ -480,7 +581,8 @@ static int parse_note_contract(sk_vault *vault, size_t note_index, const char *d
                 && json_object_array_length(links) <= SK_MAX_REFERENCES;
     if (!valid) {
         json_object_put(root);
-        set_error(error, error_size, "Synapse Doc contract or source size changed while indexing");
+        set_error(error, error_size,
+                  "Synapse Doc contract, source hash or source size changed while indexing");
         return -1;
     }
     memcpy(vault->notes[note_index].source_sha256, hash, 65U);
@@ -533,6 +635,44 @@ static const char *doc_binary(char *error, size_t error_size) {
     return value;
 }
 
+int sk_doc_binary_validate(char *error, size_t error_size) {
+    return doc_binary(error, error_size) ? 0 : -1;
+}
+
+int sk_doc_identity(char output[SK_DOC_IDENTITY_LIMIT + 1U],
+                    char *error, size_t error_size) {
+    const char *binary = doc_binary(error, error_size);
+    if (!binary) return -1;
+    char *arguments[] = {(char *)binary, "--version", NULL};
+    char *captured = NULL;
+    size_t size = 0;
+    char detail[256] = {0};
+    if (sk_run_capture(arguments, &captured, &size, SK_CHILD_TIMEOUT_MS,
+                       detail, sizeof(detail)) != 0) {
+        set_error(error, error_size, "cannot identify Synapse Doc: %s",
+                  detail[0] ? detail : "version command failed");
+        return -1;
+    }
+    size_t prefix_size = strlen("synapse-doc ");
+    int valid = size > prefix_size + 1U && size <= SK_DOC_IDENTITY_LIMIT + 1U
+                && captured[size - 1U] == '\n'
+                && memchr(captured, '\0', size) == NULL
+                && memcmp(captured, "synapse-doc ", prefix_size) == 0;
+    for (size_t i = 0; valid && i + 1U < size; i++) {
+        unsigned char ch = (unsigned char)captured[i];
+        if (ch < 0x20U || ch > 0x7eU) valid = 0;
+    }
+    if (!valid) {
+        free(captured);
+        set_error(error, error_size, "Synapse Doc returned an invalid version identity");
+        return -1;
+    }
+    memcpy(output, captured, size - 1U);
+    output[size - 1U] = '\0';
+    free(captured);
+    return 0;
+}
+
 static int hash_note_source(sk_note *note, char *error, size_t error_size) {
     size_t size = 0;
     char *data = synapse_read_file(note->absolute_path, SK_TOTAL_SOURCE_LIMIT, &size);
@@ -581,45 +721,74 @@ static int mark_note_invalid(sk_vault *vault, size_t note_index, size_t referenc
     note->title = fallback_title(note->id);
     note->parsed = 0;
     vault->metadata_value_count = metadata_before;
-    if (!note->title || hash_note_source(note, error, error_size) != 0) return -1;
+    if (!note->title) {
+        set_error(error, error_size, "cannot allocate invalid note fallback title");
+        return -1;
+    }
     vault->invalid_note_count++;
     return 0;
 }
 
-static int load_note_contracts(sk_vault *vault, int allow_invalid,
-                               char *error, size_t error_size) {
+int sk_note_load_cached_invalid(sk_vault *vault, size_t note_index,
+                                char *error, size_t error_size) {
+    if (!vault || note_index >= vault->note_count) {
+        set_error(error, error_size, "cached invalid note is outside the inventory");
+        return -1;
+    }
+    return mark_note_invalid(vault, note_index, vault->reference_count,
+                             vault->metadata_value_count, error, error_size);
+}
+
+int sk_note_parse_fresh(sk_vault *vault, size_t note_index, int allow_invalid,
+                        char **contract_out, size_t *contract_size_out,
+                        char *error, size_t error_size) {
+    if (!vault || note_index >= vault->note_count || !contract_out
+        || !contract_size_out) {
+        set_error(error, error_size, "invalid note parse request");
+        return -1;
+    }
+    *contract_out = NULL;
+    *contract_size_out = 0;
     const char *binary = doc_binary(error, error_size);
     if (!binary) return -1;
-    for (size_t i = 0; i < vault->note_count; i++) {
-        char *arguments[] = {
-            (char *)binary, "links", vault->notes[i].absolute_path,
-            "--format", "json", NULL
-        };
-        char *output = NULL;
-        size_t size = 0;
-        char detail[256] = {0};
-        size_t reference_start = vault->reference_count;
-        size_t metadata_before = vault->metadata_value_count;
-        if (sk_run_capture(arguments, &output, &size, SK_CHILD_TIMEOUT_MS,
-                           detail, sizeof(detail)) != 0) {
-            if (allow_invalid
-                && mark_note_invalid(vault, i, reference_start, metadata_before,
-                                     detail, sizeof(detail)) == 0) continue;
-            set_error(error, error_size, "cannot parse %s: %s", vault->notes[i].id,
-                      detail[0] ? detail : "Synapse Doc failed");
-            return -1;
-        }
-        int result = parse_note_contract(vault, i, output, size, detail, sizeof(detail));
-        free(output);
-        if (result != 0) {
-            if (allow_invalid
-                && mark_note_invalid(vault, i, reference_start, metadata_before,
-                                     detail, sizeof(detail)) == 0) continue;
-            set_error(error, error_size, "cannot parse %s: %s", vault->notes[i].id,
-                      detail[0] ? detail : "invalid Synapse Doc contract");
-            return -1;
-        }
+    char *arguments[] = {
+        (char *)binary, "links", vault->notes[note_index].absolute_path,
+        "--format", "json", NULL
+    };
+    char *output = NULL;
+    size_t size = 0;
+    char detail[256] = {0};
+    size_t reference_start = vault->reference_count;
+    size_t metadata_before = vault->metadata_value_count;
+    if (sk_run_capture(arguments, &output, &size, SK_CHILD_TIMEOUT_MS,
+                       detail, sizeof(detail)) != 0) {
+        if (allow_invalid
+            && mark_note_invalid(vault, note_index, reference_start, metadata_before,
+                                 detail, sizeof(detail)) == 0) return 0;
+        set_error(error, error_size, "cannot parse %s: %s", vault->notes[note_index].id,
+                  detail[0] ? detail : "Synapse Doc failed");
+        return -1;
     }
+    int result = sk_note_load_contract(vault, note_index, output, size,
+                                       detail, sizeof(detail));
+    if (result != 0) {
+        free(output);
+        if (allow_invalid
+            && mark_note_invalid(vault, note_index, reference_start, metadata_before,
+                                 detail, sizeof(detail)) == 0) return 0;
+        set_error(error, error_size, "cannot parse %s: %s", vault->notes[note_index].id,
+                  detail[0] ? detail : "invalid Synapse Doc contract");
+        return -1;
+    }
+    size_t normalized_size = 0;
+    char *normalized = normalized_contract(output, size, &normalized_size);
+    free(output);
+    if (!normalized) {
+        set_error(error, error_size, "cannot normalize validated Synapse Doc contract");
+        return -1;
+    }
+    *contract_out = normalized;
+    *contract_size_out = normalized_size;
     return 0;
 }
 
@@ -653,7 +822,8 @@ static int hash_vault(sk_vault *vault, char *error, size_t error_size) {
     return 0;
 }
 
-int sk_vault_load(const char *root, int allow_invalid, sk_vault *vault,
+int sk_vault_load(const char *root, int allow_invalid, sk_index_mode index_mode,
+                  sk_index_stats *index_stats, sk_vault *vault,
                   char *error, size_t error_size) {
     if (!root || !vault || strlen(root) > SK_PATH_LIMIT) {
         set_error(error, error_size, "vault path is missing or exceeds bound");
@@ -685,7 +855,14 @@ int sk_vault_load(const char *root, int allow_invalid, sk_vault *vault,
         return -1;
     }
     qsort(vault->notes, vault->note_count, sizeof(*vault->notes), note_compare);
-    if (load_note_contracts(vault, allow_invalid, error, error_size) != 0
+    for (size_t i = 0; i < vault->note_count; i++) {
+        if (hash_note_source(&vault->notes[i], error, error_size) != 0) {
+            sk_vault_free(vault);
+            return -1;
+        }
+    }
+    if (sk_index_load_contracts(vault, allow_invalid, index_mode, index_stats,
+                                error, error_size) != 0
         || sk_resolve_all(vault, error, error_size) != 0
         || hash_vault(vault, error, error_size) != 0) {
         sk_vault_free(vault);

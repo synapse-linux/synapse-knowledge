@@ -8,6 +8,8 @@ fixtures=$(cd "$(dirname "$0")/fixtures" && pwd)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 export SYNAPSE_KNOWLEDGE_DOC=$doc_binary
+export SYNAPSE_KNOWLEDGE_CACHE_HOME=$root/cache
+mkdir -m 0700 "$SYNAPSE_KNOWLEDGE_CACHE_HOME"
 
 [[ $($binary --version) == 'synapse-knowledge 0.1.0-alpha.1' ]]
 $binary --help | grep -Fq 'Read-only bounded Markdown vault inventory'
@@ -134,6 +136,24 @@ chmod 0755 "$root/fake-doc"
 if SYNAPSE_KNOWLEDGE_DOC="$root/fake-doc" $binary inspect "$fixtures/vault" >/dev/null 2>&1; then
   echo 'accepted invalid parser contract' >&2; exit 1
 fi
+cat >"$root/extra-field-doc" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1-} == links ]]; then
+  "$SK_TEST_REAL_DOC" "$@" | python -c '
+import json,sys
+value=json.load(sys.stdin); value["unexpectedPath"]="/private/vault"
+json.dump(value,sys.stdout,separators=(",",":"))
+'
+else
+  exec "$SK_TEST_REAL_DOC" "$@"
+fi
+SH
+chmod 0755 "$root/extra-field-doc"
+SK_TEST_REAL_DOC=$doc_binary SYNAPSE_KNOWLEDGE_DOC="$root/extra-field-doc" \
+  $binary inspect "$fixtures/vault" --no-index >/dev/null 2>&1 && {
+    echo 'accepted undeclared parser contract field' >&2; exit 1;
+  }
 
 # Incomplete relevant Markdown syntax blocks an apparently complete index.
 cp -a "$fixtures/vault" "$root/bad-vault"
@@ -152,6 +172,175 @@ j=json.load(sys.stdin)
 invalid=[n for n in j["nodes"] if n["status"]=="invalid"]
 assert len(invalid)==1 and invalid[0]["id"]=="Bad.md"
 '
+
+# The disposable SQLite index reuses unchanged contracts, refreshes exactly one
+# changed note, removes deleted identities and preserves byte-identical outputs.
+cp -a "$fixtures/vault" "$root/incremental-vault"
+cat >"$root/counting-doc" <<'SH'
+#!/usr/bin/env sh
+printf '%s\n' "${1-}" >>"$SK_TEST_DOC_COUNTER"
+exec "$SK_TEST_REAL_DOC" "$@"
+SH
+chmod 0755 "$root/counting-doc"
+export SK_TEST_DOC_COUNTER=$root/doc-invocations
+export SK_TEST_REAL_DOC=$doc_binary
+export SYNAPSE_KNOWLEDGE_DOC=$root/counting-doc
+$binary index "$root/incremental-vault" --rebuild-index --format json >"$root/index-first.json"
+$binary index "$root/incremental-vault" --format json >"$root/index-second.json"
+python - "$root/index-first.json" "$root/index-second.json" <<'PY'
+import json,sys
+first,second=map(lambda p:json.load(open(p)),sys.argv[1:])
+assert set(first)=={'schema','vaultSha256','summary'}
+assert first['schema']=='synapse.knowledge.index/v1'
+assert first['summary']=={
+ 'notes':5,'sourceBytes':644,'refreshedNotes':5,'reusedNotes':0,
+ 'removedNotes':0,'invalidNotes':0}
+assert second['vaultSha256']==first['vaultSha256']
+assert second['summary']=={
+ 'notes':5,'sourceBytes':644,'refreshedNotes':0,'reusedNotes':5,
+ 'removedNotes':0,'invalidNotes':0}
+PY
+[[ $(grep -c '^links$' "$SK_TEST_DOC_COUNTER") == 5 ]]
+pids=()
+for sequence in 1 2 3 4; do
+  $binary index "$root/incremental-vault" --format json \
+    >"$root/index-concurrent-$sequence.json" &
+  pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+for sequence in 2 3 4; do
+  cmp "$root/index-concurrent-1.json" "$root/index-concurrent-$sequence.json"
+done
+$binary inspect "$root/incremental-vault" --format json >"$root/cached-inspect.json"
+$binary inspect "$root/incremental-vault" --no-index --format json >"$root/direct-inspect.json"
+cmp "$root/cached-inspect.json" "$root/direct-inspect.json"
+
+printf '%s\n' 'Changed text.' >>"$root/incremental-vault/Home.md"
+$binary index "$root/incremental-vault" --format json >"$root/index-changed.json"
+python - "$root/index-changed.json" <<'PY'
+import json,sys
+j=json.load(open(sys.argv[1]))
+assert j['summary']['notes']==5
+assert j['summary']['refreshedNotes']==1
+assert j['summary']['reusedNotes']==4
+assert j['summary']['removedNotes']==0
+PY
+rm "$root/incremental-vault/other/Shared.md"
+$binary index "$root/incremental-vault" --format json >"$root/index-deleted.json"
+python - "$root/index-deleted.json" <<'PY'
+import json,sys
+j=json.load(open(sys.argv[1]))
+assert j['summary']['notes']==4
+assert j['summary']['refreshedNotes']==0
+assert j['summary']['reusedNotes']==4
+assert j['summary']['removedNotes']==1
+PY
+$binary graph "$root/incremental-vault" --format json >"$root/cached-graph.json"
+$binary graph "$root/incremental-vault" --no-index --format json >"$root/direct-graph.json"
+cmp "$root/cached-graph.json" "$root/direct-graph.json"
+
+# The cache stores no absolute vault root, has private mode and uses the exact
+# application/schema identity. A malformed cached contract fails until rebuilt.
+python - "$SYNAPSE_KNOWLEDGE_CACHE_HOME" "$root/incremental-vault" <<'PY'
+import os,pathlib,sqlite3,stat,sys
+cache=pathlib.Path(sys.argv[1]); vault=os.path.realpath(sys.argv[2])
+databases=list(cache.glob('synapse-knowledge/indexes/*.sqlite3'))
+assert databases
+matching=[]
+for db in databases:
+    con=sqlite3.connect(db)
+    ids={row[0] for row in con.execute('select id from notes')}
+    if 'Home.md' in ids and len(ids)==4: matching.append(db)
+    con.close()
+assert len(matching)==1
+db=matching[0]
+assert stat.S_IMODE(db.stat().st_mode)==0o600
+assert vault.encode() not in db.read_bytes()
+con=sqlite3.connect(db)
+assert con.execute('pragma application_id').fetchone()[0]==0x534b4e31
+assert con.execute('pragma user_version').fetchone()[0]==1
+assert con.execute('pragma integrity_check').fetchone()[0]=='ok'
+assert con.execute("select value from metadata where key='vaultIdentity'").fetchone()[0]
+con.execute("update notes set contract=x'7b7d' where id='Home.md'")
+con.commit(); con.close()
+open(os.path.join(os.path.dirname(db),'selected-db'), 'w').write(str(db))
+PY
+if $binary index "$root/incremental-vault" >/dev/null 2>&1; then
+  echo 'accepted malformed cached note contract' >&2; exit 1
+fi
+$binary index "$root/incremental-vault" --rebuild-index --format json | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["summary"]["refreshedNotes"]==4 and j["summary"]["reusedNotes"]==0
+'
+database=$(cat "$SYNAPSE_KNOWLEDGE_CACHE_HOME/synapse-knowledge/indexes/selected-db")
+python - "$database" <<'PY'
+import sqlite3,sys
+con=sqlite3.connect(sys.argv[1])
+con.execute('create trigger undeclared after insert on notes begin select 1; end')
+con.commit(); con.close()
+PY
+if $binary index "$root/incremental-vault" >/dev/null 2>&1; then
+  echo 'accepted undeclared index schema object' >&2; exit 1
+fi
+$binary index "$root/incremental-vault" --rebuild-index >/dev/null
+chmod 0644 "$database"
+if $binary index "$root/incremental-vault" >/dev/null 2>&1; then
+  echo 'accepted non-private index file' >&2; exit 1
+fi
+chmod 0600 "$database"
+rm "$database"
+ln -s /etc/passwd "$database"
+if $binary index "$root/incremental-vault" >/dev/null 2>&1; then
+  echo 'followed symlink index file' >&2; exit 1
+fi
+$binary index "$root/incremental-vault" --rebuild-index >/dev/null
+printf '%s' 'not a sqlite database' >"$database"
+chmod 0600 "$database"
+if $binary index "$root/incremental-vault" >/dev/null 2>&1; then
+  echo 'accepted corrupt index database' >&2; exit 1
+fi
+$binary index "$root/incremental-vault" --rebuild-index >/dev/null
+
+# Invalid notes can be persisted only through the explicit recovery mode.
+cp -a "$fixtures/vault" "$root/index-invalid-vault"
+printf '%s\n' '[[unclosed' >"$root/index-invalid-vault/Bad.md"
+$binary index "$root/index-invalid-vault" --allow-invalid --rebuild-index \
+  --format json >"$root/index-invalid-first.json"
+$binary index "$root/index-invalid-vault" --allow-invalid \
+  --format json >"$root/index-invalid-second.json"
+python - "$root/index-invalid-first.json" "$root/index-invalid-second.json" <<'PY'
+import json,sys
+first,second=map(lambda p:json.load(open(p)),sys.argv[1:])
+assert first['summary']['refreshedNotes']==6 and first['summary']['invalidNotes']==1
+assert second['summary']['reusedNotes']==6 and second['summary']['invalidNotes']==1
+PY
+if $binary inspect "$root/index-invalid-vault" >/dev/null 2>&1; then
+  echo 'accepted cached invalid note without explicit recovery' >&2; exit 1
+fi
+
+# Explicit cache roots and files never follow symlinks. Auto mode remains usable
+# without a cache environment, while the index command requires persistence.
+ln -s "$SYNAPSE_KNOWLEDGE_CACHE_HOME" "$root/cache-link"
+if SYNAPSE_KNOWLEDGE_CACHE_HOME="$root/cache-link" \
+   $binary index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'accepted symlink index directory' >&2; exit 1
+fi
+mkdir -m 0755 "$root/public-cache"
+if SYNAPSE_KNOWLEDGE_CACHE_HOME="$root/public-cache" \
+   $binary index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'accepted non-private index directory' >&2; exit 1
+fi
+env -u SYNAPSE_KNOWLEDGE_CACHE_HOME -u XDG_CACHE_HOME -u HOME \
+  "$binary" inspect "$fixtures/vault" --format json >/dev/null
+if env -u SYNAPSE_KNOWLEDGE_CACHE_HOME -u XDG_CACHE_HOME -u HOME \
+   "$binary" index "$fixtures/vault" >/dev/null 2>&1; then
+  echo 'created required index without a private cache home' >&2; exit 1
+fi
+if $binary inspect "$fixtures/vault" --no-index --rebuild-index >/dev/null 2>&1; then
+  echo 'accepted conflicting index options' >&2; exit 1
+fi
+export SYNAPSE_KNOWLEDGE_DOC=$doc_binary
 
 # Empty and non-directory vaults fail explicitly.
 mkdir "$root/empty"
