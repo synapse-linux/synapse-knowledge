@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT
+[[section-technical-risks]]
+== Risks and Technical Debt
+
+[cols="1,2,1,2,1,3,2",options="header"]
+|===
+|# |Item |Type |Impact |Priority |Mitigation |Reference
+
+|1
+|`develop` (`0.1.0-alpha.5`, MIT) ahead of `main` (`0.1.0-alpha.1`, GPL-3.0-or-later)
+|Debt / Release Risk
+|Consumers tracking `main` do not yet have incremental notes contract, GUI
+separation, contentless FTS5 search, or MIT licensing; divergence widens if
+left unmerged indefinitely.
+|High
+|Complete qualification gates (GCC/Clang C17, ASan/UBSan, analyzer, hardening,
+reproducibility, `x86-64` baseline) and execute an authorized Git Flow
+`release/0.1.0-alpha.5` finish into both `main` and `develop`.
+|`CHANGELOG.md`, `LICENSE`
+
+|2
+|Literal-prefix-only FTS5 query subset
+|Known Limitation
+|Users expecting boolean `OR`, `NOT`, phrase proximity (`NEAR`), or infix
+wildcards receive literal `AND` prefix matching instead.
+|Medium
+|Documented explicitly in User Manual and JSON contracts. Preserves injection-free
+bounded search semantics; any future richer query grammar would require a new
+bounded parser and explicit contract review.
+|link:../../adr/0004-contentless-fts5-search-with-authoritative-snippets.md[ADR 0004]
+
+|3
+|Global graph cap of 4,096 notes
+|Bounded Trade-off
+|Vaults containing 4,097 to 32,768 notes cannot emit a whole-vault graph in one
+`synapse.knowledge.graph/v1` packet.
+|Medium
+|Fail closed with clear error directing operators and `synapse-knowledge-gui` to
+use bounded local neighborhood projections (`--scope NOTE --depth 0..8`).
+|`src/output.c`, `src/knowledge_internal.h`
+
+|4
+|Pre-definitive CLI man pages absent
+|Technical Debt
+|Once the CLI interface is declared definitive, Synapse workspace localization
+policy requires man pages for all 64 pinned GUI locales (keeping CLI literals
+untranslated).
+|Medium
+|Track man-page generation as a release gate prior to declaring the CLI
+definitive; keep CLI commands, flags, and JSON identifiers stable and
+documented in the User Manual in the interim.
+|Workspace `LOCALIZATION-POLICY.md`
+
+|5
+|Per-note `synapse-doc` subprocess overhead on cold rebuilds and full-vault
+SHA-256 hashing every run
+|Performance Risk
+|Cold indexing or `--rebuild-index` on a 32,768-note vault spawns `synapse-doc`
+once per note; warm runs still hash all source bytes (up to 512 MiB) rather than
+relying on `mtime`.
+|Medium
+|Incremental cache (`src/index.c`) eliminates `synapse-doc` spawns on unchanged
+notes; hashing avoids `mtime` staleness bugs. If cold-rebuild latency becomes
+limiting at maximum vault scale, evaluate a bounded batch contract in
+`synapse-doc` as a future `v2` enhancement.
+|link:../../adr/0001-readonly-cli-authority-and-provider-delegation.md[ADR 0001],
+link:../../adr/0003-disposable-private-sqlite-parser-contract-cache.md[ADR 0003]
+
+|6
+|Unsearchable non-UTF-8 / NUL-bearing notes and fail-closed invalid Markdown
+|Operational Risk
+|Vaults containing binary/non-UTF-8 `.md` files or broken knowledge syntax will
+either mark notes `unsearchable` or abort without `--allow-invalid`.
+|Low
+|Surfaced explicitly via `unsearchableNotes` and `invalidNotes` summary counters
+and clear `stderr` diagnostics so incompleteness is never hidden silently.
+|`src/search.c`, `src/vault.c`
+|===

@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1010" height="512" viewBox="0 0 1010 512" role="img" aria-label="Deployment View — Local Workstation, Headless SSH, and Storage Boundaries">
+  <style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .title { font-size: 18px; font-weight: 700; fill: #0f172a; }
+  .subtitle { font-size: 12px; fill: #475569; }
+  .box-title { font-size: 13px; font-weight: 700; fill: #ffffff; }
+  .box-sub { font-size: 10.5px; fill: #e2e8f0; }
+  .box-dark-title { font-size: 13px; font-weight: 700; fill: #0f172a; }
+  .box-dark-sub { font-size: 10.5px; fill: #334155; }
+  .lane { font-size: 12px; font-weight: 700; fill: #0f172a; }
+</style>
+  <defs>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <rect width="1010" height="512" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="28" y="34" class="title">Deployment View — Local Workstation, Headless SSH &amp; Storage Boundaries</text>
+  <text x="28" y="54" class="subtitle">Unprivileged single-binary Linux deployment with independent sibling providers and private cache isolation (arc42 §7).</text>
+
+  <!-- Lane 1: Headless / SSH Host -->
+  <rect x="30" y="80" width="300" height="320" rx="10" fill="#f8fafc" stroke="#1f6fb2" stroke-width="1.8"/>
+  <text x="46" y="104" class="lane">Headless Linux / SSH Host</text>
+  <text x="46" y="120" class="subtitle">x86-64 baseline · no Qt or Wayland</text>
+
+  <rect x="46" y="138" width="268" height="68" rx="8" fill="#1f6fb2" filter="url(#shadow)"/>
+  <text x="180" y="163" text-anchor="middle" class="box-title">/usr/bin/synapse-knowledge</text>
+  <text x="180" y="180" text-anchor="middle" class="box-sub">Hardened C17 PIE · RELRO · FORTIFY=3</text>
+  <text x="180" y="194" text-anchor="middle" class="box-sub">Runs interactively over TTY, SSH, or pipes</text>
+
+  <rect x="46" y="220" width="268" height="68" rx="8" fill="#0369a1" filter="url(#shadow)"/>
+  <text x="180" y="245" text-anchor="middle" class="box-title">Runtime Libraries &amp; Parser</text>
+  <text x="180" y="262" text-anchor="middle" class="box-sub">libsynapse-core · json-c · libcrypto</text>
+  <text x="180" y="276" text-anchor="middle" class="box-sub">sqlite3 (FTS5) · synapse-doc binary</text>
+
+  <rect x="46" y="302" width="268" height="68" rx="8" fill="#475569" filter="url(#shadow)"/>
+  <text x="180" y="327" text-anchor="middle" class="box-title">Process Environment Controls</text>
+  <text x="180" y="344" text-anchor="middle" class="box-sub">SYNAPSE_KNOWLEDGE_DOC (optional abs)</text>
+  <text x="180" y="358" text-anchor="middle" class="box-sub">SYNAPSE_KNOWLEDGE_CACHE_HOME</text>
+
+  <!-- Lane 2: Synapse Desktop Workstation -->
+  <rect x="355" y="80" width="300" height="320" rx="10" fill="#f8fafc" stroke="#0f766e" stroke-width="1.8"/>
+  <text x="371" y="104" class="lane">Synapse Desktop Workstation</text>
+  <text x="371" y="120" class="subtitle">Optional GUI &amp; sibling providers</text>
+
+  <rect x="371" y="138" width="268" height="68" rx="8" fill="#0f766e" filter="url(#shadow)"/>
+  <text x="505" y="163" text-anchor="middle" class="box-title">synapse-knowledge-gui</text>
+  <text x="505" y="180" text-anchor="middle" class="box-sub">Separate Qt 6 desktop repository</text>
+  <text x="505" y="194" text-anchor="middle" class="box-sub">Direct-argv JSON contracts only</text>
+
+  <rect x="371" y="220" width="268" height="68" rx="8" fill="#0369a1" filter="url(#shadow)"/>
+  <text x="505" y="245" text-anchor="middle" class="box-title">Sibling Synapse Providers</text>
+  <text x="505" y="262" text-anchor="middle" class="box-sub">synapse-doc (links/v1) · synapse-chart</text>
+  <text x="505" y="276" text-anchor="middle" class="box-sub">synapse-editor (authoritative writes)</text>
+
+  <rect x="371" y="302" width="268" height="68" rx="8" fill="#64748b" filter="url(#shadow)"/>
+  <text x="505" y="327" text-anchor="middle" class="box-title">Packaging &amp; Docs Artifacts</text>
+  <text x="505" y="344" text-anchor="middle" class="box-sub">synapse-pkgbuilds/synapse-knowledge</text>
+  <text x="505" y="358" text-anchor="middle" class="box-sub">/usr/share/{doc,licenses}/synapse-knowledge</text>
+
+  <!-- Lane 3: Local User Filesystem -->
+  <rect x="680" y="80" width="300" height="320" rx="10" fill="#f8fafc" stroke="#b45309" stroke-width="1.8"/>
+  <text x="696" y="104" class="lane">Local User Filesystem</text>
+  <text x="696" y="120" class="subtitle">Read-only vault vs private disposable cache</text>
+
+  <rect x="696" y="138" width="268" height="68" rx="8" fill="#475569" filter="url(#shadow)"/>
+  <text x="830" y="163" text-anchor="middle" class="box-title">Authoritative Markdown Vault</text>
+  <text x="830" y="180" text-anchor="middle" class="box-sub">Read-only traversal (O_NOFOLLOW)</text>
+  <text x="830" y="194" text-anchor="middle" class="box-sub">&lt;= 32,768 notes · &lt;= 512 MiB Markdown</text>
+
+  <rect x="696" y="220" width="268" height="68" rx="8" fill="#b45309" filter="url(#shadow)"/>
+  <text x="830" y="245" text-anchor="middle" class="box-title">Private Cache Root (mode 0700)</text>
+  <text x="830" y="262" text-anchor="middle" class="box-sub">${XDG_CACHE_HOME:-$HOME/.cache}</text>
+  <text x="830" y="276" text-anchor="middle" class="box-sub">/synapse-knowledge/{indexes,search}</text>
+
+  <rect x="696" y="302" width="268" height="68" rx="8" fill="#b45309" filter="url(#shadow)"/>
+  <text x="830" y="327" text-anchor="middle" class="box-title">Disposable SQLite Caches (0600)</text>
+  <text x="830" y="344" text-anchor="middle" class="box-sub">indexes/&lt;vault-sha256&gt;.sqlite3 (&lt;= 2 GiB)</text>
+  <text x="830" y="358" text-anchor="middle" class="box-sub">search/&lt;vault-sha256&gt;.sqlite3 (&lt;= 2 GiB)</text>
+
+  <!-- Security & Isolation Banner -->
+  <rect x="30" y="422" width="950" height="64" rx="8" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="48" y="446" class="box-dark-title">Trust, Privacy &amp; Isolation Boundary</text>
+  <text x="48" y="465" class="box-dark-sub">No network listeners, no background daemons, and no vault writes. Persistent caches require owned real mode-0700 directories and single-link mode-0600</text>
+  <text x="48" y="480" class="box-dark-sub">non-symlinked files; without cache env vars, inspect/notes/graph/backlinks/search run cleanly in memory-only mode.</text>
+</svg>

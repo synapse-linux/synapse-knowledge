@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+[[section-solution-strategy]]
+== Solution Strategy
+
+Synapse Knowledge achieves its quality goals through a small set of deliberate
+architectural choices (each backed by single-source records in
+<<section-design-decisions>>):
+
+[cols="2,3,2",options="header"]
+|===
+|Quality Goal (§1) |Architectural Approach |Key Reference
+
+|Security & Vault Integrity
+|Read-only C17 CLI; descriptor-relative `O_NOFOLLOW` traversal skipping symlinks
+and `.git`/`.trash`/`.obsidian`; direct `posix_spawn` with no shell; strict
+schema/field-count validation on child JSON; mode-`0700`/`0600` single-link
+SQLite files with `trusted_schema=OFF` and `SQLITE_DBCONFIG_DEFENSIVE=1`.
+|link:../../adr/0001-readonly-cli-authority-and-provider-delegation.md[ADR 0001],
+link:../../adr/0003-disposable-private-sqlite-parser-contract-cache.md[ADR 0003]
+
+|Determinism & Contract Fidelity
+|Lexicographically sorted note inventories (`strcmp`); content-hash-validated
+reuse (never trusting `mtime`); deterministic sorted path/basename/alias
+resolver indexes; deterministic `bm25(search), d.id COLLATE BINARY` tie-breaking;
+exact-major `synapse.doc.links/v1` and `synapse.knowledge.*/v1` schemas.
+|link:../../json-contracts.md[JSON Contracts],
+link:../../adr/0001-readonly-cli-authority-and-provider-delegation.md[ADR 0001]
+
+|Privacy & Disposability of Derived State
+|Two physically separated SQLite caches (`indexes/` App ID `0x534b4e31` and
+`search/` App ID `0x534b5331`), neither storing absolute vault paths or
+retrievable Markdown bodies. Search uses contentless FTS5 (`content=''`,
+`contentless_delete=1`, `secure-delete=1`) and rereads snippets directly from
+hash-validated authoritative files.
+|link:../../adr/0003-disposable-private-sqlite-parser-contract-cache.md[ADR 0003],
+link:../../adr/0004-contentless-fts5-search-with-authoritative-snippets.md[ADR 0004]
+
+|Bounded Resource Predictability
+|Centralized compile-time limits in `src/knowledge_internal.h` (32,768 notes,
+512 MiB Markdown, 64 directory depth, 65,536 references, 262,144 metadata
+values, 4,096 graph nodes, 5,000 ms / 32 MiB child bounds, 64 MiB JSON output,
+2 GiB per SQLite DB, 256-byte / 16-term queries, 100 results, 320-byte snippets).
+|<<section-building-block-view>>, <<section-quality-scenarios>>
+
+|Headless Autonomy & Portability
+|Independent C17 repository with zero Qt/Wayland dependencies; desktop UX lives
+in `synapse-knowledge-gui` communicating solely over versioned process
+contracts; memory-only fallback when no cache environment exists.
+|link:../../adr/0002-standalone-qt-gui-separation.md[ADR 0002]
+|===

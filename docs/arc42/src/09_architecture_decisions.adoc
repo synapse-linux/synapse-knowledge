@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT
+[[section-design-decisions]]
+== Architecture Decisions
+
+Each significant architectural decision is recorded in a single source file
+under `docs/adr/`. Decision rationales are maintained there rather than
+duplicated across chapters.
+
+[cols="1,5,2,2",options="header"]
+|===
+|ADR |Title |Status |Date / Supersedes
+
+|link:../../adr/0001-readonly-cli-authority-and-provider-delegation.md[0001]
+|Read-Only CLI Vault Authority and Provider Delegation (`synapse-doc`, `synapse-chart`, `synapse-editor`)
+|Accepted
+|2026-08-29
+
+|link:../../adr/0002-standalone-qt-gui-separation.md[0002]
+|Extraction of Qt 6 Desktop Client into Standalone `synapse-knowledge-gui`
+|Accepted
+|2026-08-29
+
+|link:../../adr/0003-disposable-private-sqlite-parser-contract-cache.md[0003]
+|Disposable Mode-`0600` SQLite Incremental Parser-Contract Cache Without Note Bodies
+|Accepted
+|2026-08-29
+
+|link:../../adr/0004-contentless-fts5-search-with-authoritative-snippets.md[0004]
+|Contentless SQLite FTS5 (`unicode61`) Private Search with Hash-Validated Source Snippets
+|Accepted
+|2026-08-29
+|===

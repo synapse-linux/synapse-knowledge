@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: MIT
+= Synapse Knowledge — User Manual
+:doctype: article
+:toc: left
+:toclevels: 3
+:icons: font
+:sectlinks:
+
+This manual covers everyday command-line workflows for `synapse-knowledge`
+(`0.1.0-alpha.5`): inspecting Markdown vaults, listing notes, tracing
+backlinks, exporting global or local graphs, maintaining disposable incremental
+indexes, running private full-text search, managing cache privacy, and
+troubleshooting errors.
+
+For system architecture, C4 views, ADRs, and JSON contract appendices, see the
+link:../arc42/arc42-template.adoc[arc42 Architecture Documentation].
+
+== Getting Started
+
+=== Prerequisites
+
+* `synapse-knowledge` installed on `PATH` (or built locally via `make all`).
+* `synapse-doc` installed on `PATH`, or pointed to explicitly with an absolute
+  path in `SYNAPSE_KNOWLEDGE_DOC` (must reference an executable regular file).
+* A real, non-symlinked local directory containing at least one `.md`,
+  `.markdown`, or `.mdown` file.
+
+Verify the binary version and help summary:
+
+[source,bash]
+----
+synapse-knowledge --version
+synapse-knowledge --help
+----
+
+Expected version output:
+
+[source,text]
+----
+synapse-knowledge 0.1.0-alpha.5
+----
+
+NOTE: `synapse-knowledge` is strictly read-only. It never creates, edits, or
+deletes files inside your vault, and works identically over local terminals and
+SSH without Qt or Wayland.
+
+== Inspecting a Vault & Listing Notes
+
+=== Vault Summary (`inspect`)
+
+Run `inspect` to check note counts, aggregate Markdown bytes, link resolution
+states (`resolved`, `self`, `missing`, `ambiguous`, `external`, `attachments`),
+invalid notes, and skipped filesystem entries (symlinks and hidden control
+directories `.git`, `.trash`, `.obsidian`):
+
+[source,bash]
+----
+synapse-knowledge inspect ~/Notes
+synapse-knowledge inspect ~/Notes --format json
+----
+
+Sample text output (matching the repository test fixture):
+
+[source,text]
+----
+Knowledge vault: 5 notes, 9 references, 1 missing, 1 ambiguous, 0 invalid
+----
+
+=== Deterministic Note Inventory (`notes`)
+
+Run `notes` to emit the sorted inventory of note IDs (normalized vault-relative
+paths), titles, SHA-256 digests, byte sizes, parse status, aliases, and tags:
+
+[source,bash]
+----
+synapse-knowledge notes ~/Notes
+synapse-knowledge notes ~/Notes --format json
+----
+
+Sample text output:
+
+[source,text]
+----
+Knowledge notes: 5 notes, 644 bytes, 0 invalid
+----
+
+== Resolving Backlinks (`backlinks`)
+
+Query all resolved and self-referencing links pointing to a specific note by
+exact relative path, unique basename, or unique frontmatter alias:
+
+[source,bash]
+----
+synapse-knowledge backlinks ~/Notes Home
+synapse-knowledge backlinks ~/Notes docs/Guide.md --format json
+synapse-knowledge backlinks ~/Notes System --format json
+----
+
+Sample text output:
+
+[source,text]
+----
+Backlinks for Home.md: 2
+----
+
+In `--format json`, each backlink entry reports `source`, `kind` (`wikilink`,
+`embed`, `markdown`, or `image`), `heading`, `block`, `label`, and exact
+half-open byte offsets (`startByte`, `endByte`) inside the source Markdown file.
+
+NOTE: Ambiguous note queries (for example, two notes sharing a basename such as
+`folder/Shared.md` and `other/Shared.md`) fail closed with exit code `1`; pass
+the exact vault-relative path to disambiguate.
+
+== Exporting Global & Local Knowledge Graphs (`graph`)
+
+=== Global Graph (Vaults <= 4,096 Notes)
+
+[source,bash]
+----
+synapse-knowledge graph ~/Notes --format json
+----
+
+The emitted `synapse.knowledge.graph/v1` JSON contains `nodes`, aggregated
+directed `edges` (with occurrence `count`), and `unresolved` (`missing` and
+`ambiguous`) references with candidate lists. External links, attachments, and
+self-references are never emitted as graph edges.
+
+=== Scoped Local Neighborhoods (`--scope` & `--depth`)
+
+For vaults exceeding 4,096 notes—or whenever you want a focused neighborhood—use
+`--scope NOTE` with `--depth 0..8` (default depth is `1` when `--scope` is set):
+
+[source,bash]
+----
+synapse-knowledge graph ~/Notes --scope Home --depth 2 --format json
+synapse-knowledge graph ~/Notes --scope Home --depth 0 --format json
+----
+
+* `--depth 0` returns only the selected note node and its unresolved outgoing
+  references.
+* `--depth 1..8` expands undirected note-to-note neighbors up to the requested
+  hop distance, capped at 4,096 nodes.
+* Pass the JSON output to `synapse-chart` (or view it via the independent
+  `synapse-knowledge-gui` desktop client) for graphical layout and rendering.
+
+// TODO: capture screenshot of terminal CLI output for inspect/search/graph and a synapse-chart rendered graph view from a live Synapse session
+
+NOTE: *TODO: capture screenshot of* `synapse-knowledge inspect` / `search`
+terminal output and a `synapse-chart` rendering of `synapse.knowledge.graph/v1`
+from a live session once captured on a target desktop.
+
+== Disposable Incremental Metadata Index (`index`)
+
+`inspect`, `notes`, `graph`, and `backlinks` automatically reuse and refresh a
+private SQLite parser-contract cache whenever a cache directory environment is
+available. To explicitly refresh the cache and inspect transition counts, run:
+
+[source,bash]
+----
+synapse-knowledge index ~/Notes
+synapse-knowledge index ~/Notes --format json
+----
+
+=== Index Control Flags
+
+[cols="2,5",options="header"]
+|===
+|Flag |Behavior
+
+|`--rebuild-index`
+|Deletes only the vault's generated metadata SQLite file (plus `-wal`/`-shm`
+sidecars) and reparses all notes via `synapse-doc`.
+
+|`--no-index`
+|Bypasses persistent SQLite storage completely (memory-only scan). Produces
+byte-identical `inspect`, `notes`, and `graph` JSON output. Not allowed with
+`index` or alongside `--rebuild-index`.
+
+|`--allow-invalid`
+|Retains notes rejected by `synapse-doc` (for example, unclosed `[[` syntax) as
+visible `status="invalid"` nodes with fallback titles and zero inferred links,
+instead of aborting the run. Must also be passed on subsequent runs when cached
+invalid notes exist.
+|===
+
+== Private Contentless Full-Text Search (`search-index` & `search`)
+
+Full-text search uses a **physically separate**, contentless SQLite FTS5
+(`unicode61 remove_diacritics 2`) database that stores token structures and
+relative note hashes, never retrievable Markdown bodies.
+
+=== Refreshing the Search Cache
+
+[source,bash]
+----
+synapse-knowledge search-index ~/Notes --format json
+----
+
+=== Searching Notes
+
+[source,bash]
+----
+synapse-knowledge search ~/Notes 'architecture decision' --limit 20 --format json
+synapse-knowledge search ~/Notes 'cafe resu' --format json
+synapse-knowledge search ~/Notes 'architecture' --no-search-index --format json
+----
+
+Key search rules:
+
+* **Bounded literal prefix grammar:** Queries must be 1..256 UTF-8 bytes with
+  no ASCII control characters, tokenized into 1..16 unique terms (each <= 128
+  bytes). Every term is matched as a literal case- and diacritic-insensitive
+  prefix combined with `AND`. FTS operators such as `OR` or `NEAR` are treated
+  as ordinary literal words, never executed as query syntax.
+* **Result limits & deterministic ranking:** `--limit` accepts `1..100`
+  (default `20`). Matches are ordered by FTS5 `bm25` relevance with
+  lexicographic `id` tie-breaking.
+* **Authoritative snippets:** Every returned `snippet` (<= 320 bytes,
+  UTF-8-aligned) is reread descriptor-relatively from the current Markdown file
+  after re-verifying its SHA-256 digest and `stat` identity.
+* **Unsearchable files:** Non-UTF-8 or NUL-bearing `.md` files stay in the
+  inventory and are reported under `unsearchableNotes` without crashing search.
+* **Independent flags:** Use `--rebuild-search-index` to discard and recreate
+  only the search database, or `--no-search-index` for a request-local
+  in-memory FTS5 index.
+
+== Cache Privacy, Locations & Safe Cleanup
+
+Caches live under the first configured environment variable:
+
+1. `SYNAPSE_KNOWLEDGE_CACHE_HOME` (bounded absolute path)
+2. `XDG_CACHE_HOME` (bounded absolute path)
+3. `$HOME/.cache`
+
+Layout inside `<cache-base>`:
+
+[source,text]
+----
+<cache-base>/synapse-knowledge/
+├── indexes/<vault-identity-sha256>.sqlite3   # mode 0600, parser contracts only
+└── search/<vault-identity-sha256>.sqlite3    # mode 0600, contentless FTS5 tokens
+----
+
+* Every directory in the cache path must be a real, owned, non-symlinked
+  mode-`0700` directory; every database file must be a real, owned, single-link,
+  non-symlinked mode-`0600` file.
+* Neither database stores the absolute vault path or retrievable Markdown body
+  text.
+* **Safe cleanup:** Both caches are completely disposable. You can rebuild one
+  vault's caches with `--rebuild-index` / `--rebuild-search-index`, or delete
+  the entire `<cache-base>/synapse-knowledge/` directory at any time without
+  losing any vault data:
+
+[source,bash]
+----
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/synapse-knowledge"
+----
+
+== Troubleshooting & Exit Codes
+
+=== Exit Codes
+
+* `0` — Command succeeded.
+* `1` — Runtime, vault, parser, cache, or query validation failure (diagnostic
+  printed to `stderr`).
+* `2` — Invalid CLI subcommand, missing operand, conflicting options, or
+  out-of-range flag value (usage printed to `stderr`).
+
+=== Common Errors & Resolutions
+
+[cols="3,4",options="header"]
+|===
+|Symptom / Error Message |Cause & Resolution
+
+|`vault must be a real non-symlink directory`
+|The vault path is missing, not a directory, or a symlink. Pass the real
+directory path.
+
+|`cannot parse <id>: ...` or `cached note is invalid; repair it or pass --allow-invalid`
+|A note contains invalid Markdown knowledge syntax rejected by `synapse-doc`.
+Fix the source Markdown note, or pass `--allow-invalid` to inspect/index with
+that note visibly marked `status="invalid"`.
+
+|`unsupported derived index schema; use --rebuild-index` (or undeclared objects / corrupt database)
+|The metadata cache file was corrupted, tampered with, or created by an
+incompatible version. Run `synapse-knowledge index VAULT --rebuild-index`.
+
+|`unsupported search schema; use --rebuild-search-index` (or secure-delete / incomplete generation error)
+|The contentless search cache failed integrity or schema checks. Run
+`synapse-knowledge search-index VAULT --rebuild-search-index`.
+
+|`index directory must be private, owned and non-symlinked` or `must be a private owned regular file`
+|Cache directory permissions are wider than `0700`, database permissions are
+wider than `0600`, or a symlink/hardlink is present. Fix permissions
+(`chmod 0700` on cache dir) or point `SYNAPSE_KNOWLEDGE_CACHE_HOME` to a fresh
+mode-`0700` directory.
+
+|`global graph exceeds 4096 notes; select --scope and --depth`
+|The vault has more than 4,096 notes. Run
+`synapse-knowledge graph VAULT --scope NOTE --depth 1` (or reduce `--depth` if
+the scoped neighborhood still exceeds 4,096 notes).
+
+|`no private index directory is available`
+|`index` or `search-index` was invoked without `SYNAPSE_KNOWLEDGE_CACHE_HOME`,
+`XDG_CACHE_HOME`, or `HOME`. Set a private cache directory, or use read-only
+commands (`inspect`, `notes`, `graph`, `backlinks`, `search`) which fall back
+to memory-only mode automatically.
+
+|`SYNAPSE_KNOWLEDGE_DOC must be a bounded absolute path` or `cannot start Synapse Doc`
+|`synapse-doc` is missing from `PATH` or `SYNAPSE_KNOWLEDGE_DOC` is relative /
+non-executable. Install `synapse-doc` or export an absolute executable path.
+|===

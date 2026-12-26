@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: MIT
+[[section-system-scope-and-context]]
+== Context and Scope
+
+=== Business Context
+
+Synapse Knowledge sits between authoritative local Markdown vaults and both
+human operators (CLI/SSH) and downstream Synapse components (`synapse-knowledge-gui`
+and `synapse-chart`). It owns read-only vault indexing, link resolution,
+backlinks, and private full-text search while delegating Markdown parsing to
+`synapse-doc`, graph visualization to `synapse-chart`, and file editing to
+`synapse-editor`.
+
+.C4 System Context — external actors, sibling providers, and storage boundaries
+image::../../c4/images/01-system-context.svg[C4 System Context — Synapse Knowledge,width=760]
+
+=== Technical Context
+
+[cols="2,2,2,2",options="header"]
+|===
+|External Partner |Input to Knowledge |Output from Knowledge |Protocol / Boundary
+
+|Operator / SSH User / Scripts
+|CLI subcommand, vault path, note/search query, bounded flags
+|Deterministic `en_US` text summary or locale-neutral JSON (`stdout`), errors
+(`stderr`), exit code (`0`, `1`, `2`)
+|POSIX process `argv`, `stdout`/`stderr`, env vars (`SYNAPSE_KNOWLEDGE_DOC`,
+`SYNAPSE_KNOWLEDGE_CACHE_HOME`, `XDG_CACHE_HOME`, `HOME`)
+
+|`synapse-knowledge-gui`
+|Direct-`argv` invocations of `inspect`, `notes`, `index`, `search-index`,
+`search`, `graph`, `backlinks`
+|Exact-major `synapse.knowledge.*/v1` JSON payloads (<= 64 MiB)
+|Unprivileged child-process contract; no private shared ABI
+
+|`synapse-doc`
+|Validated `--version` line (`synapse-doc <ver>`) and exact
+`synapse.doc.links/v1` JSON (<= 32 MiB)
+|Direct `argv`: `synapse-doc --version` and `synapse-doc links <path> --format json`
+|`posix_spawn`/`posix_spawnp` (no shell), isolated process group, 5,000 ms
+timeout, `stderr` -> `/dev/null`
+
+|`synapse-chart`
+|None directly (decoupled downstream consumer)
+|`synapse.knowledge.graph/v1` JSON (global <= 4,096 nodes or `--scope`/`--depth 0..8`)
+|Versioned JSON contract handoff
+
+|`synapse-editor`
+|None directly (sibling write authority)
+|None (Knowledge never mutates vaults)
+|Shared authoritative Markdown filesystem boundary
+
+|Markdown Vault (Local Filesystem)
+|Directory entries, regular `.md`/`.markdown`/`.mdown` byte streams, `stat`
+metadata (`st_dev`, `st_ino`, `st_size`)
+|None (strictly read-only)
+|Descriptor-relative `open`/`openat` (`O_RDONLY \| O_CLOEXEC \| O_NOFOLLOW`),
+`fstatat(AT_SYMLINK_NOFOLLOW)`
+
+|Private SQLite Caches
+|Existing schema metadata, cached link contracts, contentless FTS5 token index
+|Atomic WAL transactions for `indexes/<vault-sha256>.sqlite3` and
+`search/<vault-sha256>.sqlite3`
+|Mode-`0700` owned directories, mode-`0600` single-link files
+(`SQLITE_OPEN_NOFOLLOW`), <= 2 GiB each
+|===

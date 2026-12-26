@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: MIT
+[[section-building-block-view]]
+== Building Block View
+
+=== Whitebox Overall System (Level 1)
+
+Synapse Knowledge compiles into a single hardened C17 binary
+(`build/synapse-knowledge`, installed as `/usr/bin/synapse-knowledge`) composed
+of seven focused source modules sharing bounded types and constants in
+`src/knowledge_internal.h`.
+
+.C4 Container & Module View — internal decomposition of synapse-knowledge
+image::../../c4/images/02-containers.svg[C4 Container & Module View — Synapse Knowledge,width=760]
+
+=== Level 1 Module Responsibilities
+
+[cols="2,4,3",options="header"]
+|===
+|Building Block |Responsibility |Primary Interfaces & Boundaries
+
+|`src/main.c` +
+CLI Dispatcher
+|Parses `--version`, `--help`/`-h`, and all 7 subcommands (`index`,
+`search-index`, `search`, `inspect`, `notes`, `graph`, `backlinks`); enforces
+mutually exclusive flags (`--no-index` vs `--rebuild-index`, `--no-search-index`
+vs `--rebuild-search-index`), `--limit 1..100`, and `--depth 0..8`; writes
+deterministic `en_US` text summaries or JSON to `stdout` and diagnostics to
+`stderr`.
+|Process `argv`, `stdout`, `stderr`, exit codes (`0`, `1`, `2`); invokes
+`sk_vault_load`, `sk_search_refresh`, `sk_search_execute`, `sk_find_note_query`,
+`sk_*_json`.
+
+|`src/vault.c` +
+Vault Inventory & Validation
+|Validates non-symlink real vault root; performs descriptor-relative recursive
+traversal (`openat` with `O_NOFOLLOW`, `fstatat` with `AT_SYMLINK_NOFOLLOW`) up
+to depth 64; skips symlinks and `.git`/`.trash`/`.obsidian`; hashes every
+Markdown source with OpenSSL SHA-256 and computes deterministic `vaultSha256`;
+validates `synapse-doc --version` and strict `synapse.doc.links/v1` contracts;
+handles `--allow-invalid` recovery and descriptor-relative `sk_note_read_source`
+re-reads with `st_dev`/`st_ino`/`st_size`/SHA-256 revalidation.
+|`libsynapse-core` (`synapse_read_file`), OpenSSL EVP, `json-c` (depth limit
+128), `sk_run_capture`, `sk_index_load_contracts`, `sk_resolve_all`.
+
+|`src/process.c` +
+Subprocess Runner
+|Spawns external `synapse-doc` directly via `posix_spawn`/`posix_spawnp` (no
+shell) inside a dedicated process group (`POSIX_SPAWN_SETPGROUP`), redirects
+child `stderr` to `/dev/null`, polls non-blocking `stdout` up to 32 MiB and
+5,000 ms monotonic timeout, and terminates stuck child process groups with
+`SIGKILL`.
+|POSIX `posix_spawn`, `pipe` (`FD_CLOEXEC`), `poll`, `waitpid`, `kill`.
+
+|`src/index.c` +
+Incremental Metadata Cache
+|Manages private mode-`0700` cache directories and mode-`0600` single-link
+SQLite WAL database `indexes/<vault-sha256>.sqlite3` (`application_id=0x534b4e31`,
+`user_version=1`, 2 GiB cap). Validates exact 2-table schema (`metadata`, `notes`)
+and `vaultIdentity`, runs single `BEGIN IMMEDIATE` refresh reusing matching
+`(id, source_sha256, source_bytes, doc_identity)` rows, prunes deleted IDs, and
+supports `--no-index` and `--rebuild-index`.
+|SQLite 3 C API, OpenSSL SHA-256, `SYNAPSE_KNOWLEDGE_CACHE_HOME` /
+`XDG_CACHE_HOME` / `HOME`.
+
+|`src/search.c` +
+Contentless FTS5 Search
+|Manages physically separate mode-`0600` contentless FTS5 SQLite database
+`search/<vault-sha256>.sqlite3` (`application_id=0x534b5331`, `user_version=1`,
+2 GiB cap, `unicode61 remove_diacritics 2`, `content=''`, `contentless_delete=1`,
+`secure-delete=1`). Validates exact 7 schema objects and runs FTS5
+`integrity-check` before `COMMIT`. Compiles bounded UTF-8 queries (<= 256 bytes,
+<= 16 unique tokens) into quoted literal prefix `AND` expressions, ranks by
+`bm25(search), d.id COLLATE BINARY`, and extracts <= 320-byte UTF-8-aligned
+snippets from hash-revalidated authoritative source files.
+|SQLite 3 + FTS5 `fts5_api` (`unicode61`), `sk_note_read_source`, supports
+`:memory:` via `--no-search-index` and `--rebuild-search-index`.
+
+|`src/resolve.c` +
+Deterministic Resolver
+|Builds sorted in-memory `paths`, `basenames`, and `aliases` lookup arrays via
+`qsort` and binary-searches candidate ranges. Resolves Markdown links relative
+to source directory and wikilinks/embeds via exact path, then source-relative
+path, then unique basename/alias fold. Classifies references as `resolved`,
+`self`, `missing`, `ambiguous`, `external`, or `attachment`, and resolves unique
+`--scope` / `backlinks` note queries.
+|Pure in-memory C17 over `sk_vault`.
+
+|`src/output.c` +
+Contract Serializer
+|Serializes all 7 `synapse.knowledge.*/v1` JSON contracts with `json-c` under a
+64 MiB output ceiling and zero absolute paths. Implements global graph
+selection (capped at 4,096 notes) and undirected BFS local neighborhood
+projection (`--scope NOTE --depth 0..8`, also capped at 4,096 notes), edge
+occurrence aggregation, and unresolved reference lists.
+|`json-c` serialization (`JSON_C_TO_STRING_PLAIN \| JSON_C_TO_STRING_NOSLASHESCAPE`).
+|===
+
+=== Level 2 Decomposition Notes
+
+* **Shared Bounds Header (`src/knowledge_internal.h`):** Defines all system-wide
+  constants (`SK_MAX_NOTES`, `SK_GRAPH_MAX_NODES`, `SK_SEARCH_MAX_TERMS`, etc.),
+  enums (`sk_link_kind`, `sk_reference_status`, `sk_index_mode`,
+  `sk_search_index_mode`), and structs (`sk_vault`, `sk_note`, `sk_reference`,
+  `sk_search_response`).
+* **Contract Normalization (`src/vault.c`):** Before persisting a freshly parsed
+  `synapse.doc.links/v1` payload into `indexes/<vault-sha256>.sqlite3`,
+  `normalized_contract()` rebuilds a compact JSON object containing only the
+  declared contract fields (`schema`, `format`, `sourceSha256`, `sourceBytes`,
+  `frontmatter.{present,title,aliases}`, `tags`, `links`), guaranteeing that
+  undeclared fields or raw bodies never enter the cache.

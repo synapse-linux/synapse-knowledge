@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MIT
+[[section-architecture-constraints]]
+== Architecture Constraints
+
+=== Technical Constraints
+
+[cols="2,4",options="header"]
+|===
+|Constraint |Background & Enforcement
+
+|C17-only authoritative CLI
+|Compiled with `-std=c17 -Wall -Wextra -Wpedantic -Werror` and zero Qt or
+Wayland dependencies (`Makefile`). Must operate cleanly over headless SSH.
+
+|Baseline ISA & Binary Hardening
+|Targets `-march=x86-64 -mtune=generic` with `-D_FORTIFY_SOURCE=3`,
+`-fstack-protector-strong`, `-fPIE`, `-Wl,-z,relro,-z,now -pie`, and prefix-map
+reproducibility flags (`-ffile-prefix-map`, `-fdebug-prefix-map`,
+`-fmacro-prefix-map`).
+
+|Pinned Minimal Runtime Dependencies
+|Links only `libsynapse-core`, `json-c`, OpenSSL `libcrypto`, and `sqlite3`
+(with FTS5 `unicode61` tokenizer support). Invokes `synapse-doc` as an external
+unprivileged child process.
+
+|Strict Read-Only Vault Authority
+|`synapse-knowledge` never creates, edits, renames, or deletes files inside the
+vault. All mutations belong to `synapse-editor`.
+
+|Exact-Major Process Contracts
+|Consumes only `synapse.doc.links/v1` (strict field count, type, hash, byte
+range, and UTF-8 checks) and emits only exact-major `synapse.knowledge.*/v1`
+JSON payloads free of absolute paths.
+
+|Deterministic CLI Localization
+|Per workspace localization policy, CLI human output is deterministic `en_US`
+under every locale; machine contracts (JSON keys, enums, relative paths,
+digests) are strictly locale-neutral.
+|===
+
+=== Organizational & Policy Constraints
+
+[cols="2,4",options="header"]
+|===
+|Constraint |Background & Enforcement
+
+|First-Party MIT Licensing
+|First-party source and documentation on `develop` (`0.1.0-alpha.5`, `6bd8580`)
+are licensed under MIT with `SPDX-License-Identifier: MIT` headers. Third-party
+libraries retain their own licenses.
+
+|Independent Desktop Client Repository
+|Graphical editing and presentation belong to `synapse-knowledge-gui` (see
+link:../../adr/0002-standalone-qt-gui-separation.md[ADR 0002]). Removing the
+desktop client must not degrade CLI or SSH functionality.
+
+|Separate Packaging Repository
+|Packaging recipes live exclusively in `synapse-pkgbuilds/synapse-knowledge`; no
+`PKGBUILD` or OS image composition belongs inside this source repository.
+
+|Git Flow Branch Discipline
+|New work branches from `develop` (`feature/*`); `main` retains accepted release
+history only.
+
+|Public Documentation Independence
+|Documentation describes Synapse Knowledge strictly on its own terms without
+proprietary product comparisons. Technical exclusion of `.git`, `.trash`, and
+`.obsidian` directories is documented purely as a neutral control-directory
+skip rule.
+|===

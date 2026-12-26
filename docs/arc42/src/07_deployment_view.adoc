@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT
+[[section-deployment-view]]
+== Deployment View
+
+Synapse Knowledge deploys as a single unprivileged ELF executable with no
+background daemon, no network sockets, and no graphical toolkit dependencies.
+
+.Deployment View — headless SSH host, desktop workstation, and filesystem isolation boundaries
+image::../../c4/images/04-deployment.svg[Deployment View — Local Workstation, Headless SSH, and Storage Boundaries,width=760]
+
+=== Infrastructure & Environment Mapping
+
+[cols="2,3,3",options="header"]
+|===
+|Node / Environment |Deployed Artifacts & Dependencies |Runtime Characteristics
+
+|Headless Linux / SSH Host
+|`/usr/bin/synapse-knowledge`, `/usr/share/doc/synapse-knowledge/*`,
+`/usr/share/licenses/synapse-knowledge/LICENSE`; shared libraries
+`libsynapse-core`, `libjson-c`, `libcrypto`, `libsqlite3` (FTS5); sibling
+`synapse-doc` binary.
+|Runs over local TTY, SSH, or shell pipelines with zero Qt/Wayland stack.
+Targets `x86-64` baseline (`-march=x86-64 -mtune=generic`).
+
+|Synapse Desktop Workstation
+|Same CLI installation plus independent `synapse-knowledge-gui` (Qt 6),
+`synapse-doc`, `synapse-chart`, and `synapse-editor`.
+|`synapse-knowledge-gui` invokes `synapse-knowledge` over direct `argv` and
+consumes `synapse.knowledge.*/v1` JSON; removing the GUI leaves the CLI and
+vault untouched.
+
+|Local User Filesystem
+|Authoritative vault directory (read-only); private cache hierarchy under
+`SYNAPSE_KNOWLEDGE_CACHE_HOME`, `XDG_CACHE_HOME`, or `$HOME/.cache`.
+|Cache path layout: `<cache-base>/synapse-knowledge/indexes/<vault-sha256>.sqlite3`
+and `<cache-base>/synapse-knowledge/search/<vault-sha256>.sqlite3` (plus WAL
+`-wal`/`-shm` sidecars during active use).
+|===
+
+=== Cache Environment Precedence & Fallback
+
+1. `SYNAPSE_KNOWLEDGE_CACHE_HOME` — bounded absolute path (<= 4,096 bytes),
+   must be an owned, real, non-symlinked mode-`0700` directory.
+2. `XDG_CACHE_HOME` — same ownership, real-directory, and mode-`0700` rules.
+3. `$HOME/.cache` — same ownership, real-directory, and mode-`0700` rules.
+4. **No cache environment set:** `inspect`, `notes`, `graph`, `backlinks`, and
+   `search` automatically fall back to memory-only operation (`--no-index` /
+   `:memory:` FTS5). Explicit persistence commands (`index`, `search-index`)
+   fail closed (`exit 1`) because persistent storage is required.
+
+=== Packaging Boundary
+
+Packaging (`PKGBUILD`, repository publication, and Synapse OS image inclusion)
+is maintained outside this source repository in
+`synapse-pkgbuilds/synapse-knowledge` and gated separately from source changes.
