@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+[[section-runtime-view]]
+== Runtime View
+
+The diagram below summarizes the two primary runtime pipelines: incremental
+metadata cache refresh (shared by `index`, `inspect`, `notes`, `graph`, and
+`backlinks`) and private contentless FTS5 search (`search-index` and `search`).
+
+.Runtime View — incremental metadata refresh and contentless FTS5 search with authoritative snippet revalidation
+image::../../c4/images/03-runtime.svg[Runtime View — Incremental Index, Search, and Graph Flows,width=760]
+
+=== Scenario 1: Incremental Vault Load & Metadata Cache Refresh
+
+Triggered by `index`, `inspect`, `notes`, `graph`, and `backlinks` (and as the
+first inventory stage of `search-index` / `search`):
+
+1. **Root validation & descriptor-relative scan (`src/vault.c`):** `lstat`
+   rejects symlinked or non-directory vault roots; `realpath` resolves the
+   canonical path in memory only; `open(..., O_RDONLY | O_DIRECTORY | O_CLOEXEC
+   | O_NOFOLLOW)` opens the root descriptor. `scan_directory` recurses via
+   `openat`/`fstatat` up to depth 64, rejecting non-UTF-8 or control-byte path
+   components, skipping symlinks (`skippedSymlinks`) and `.git`/`.trash`/`.obsidian`
+   (`skippedControlDirectories`), and collecting up to 32,768 Markdown notes
+   (<= 512 MiB aggregate).
+2. **Deterministic sort & content hashing (`src/vault.c`):** Notes are sorted by
+   `strcmp(a->id, b->id)`. Every note is read and hashed with OpenSSL SHA-256
+   on every run so reuse never depends on filesystem `mtime`.
+3. **Parser identity & atomic SQLite refresh (`src/index.c`):**
+   `sk_doc_identity` runs `synapse-doc --version` (timeout 5,000 ms). In
+   persistent mode, `open_database` verifies directory mode `0700`, file mode
+   `0600`, `st_nlink == 1`, `SQLITE_OPEN_NOFOLLOW`, `application_id=0x534b4e31`,
+   `user_version=1`, exact 2-table schema, and `vaultIdentity`. Inside one
+   `BEGIN IMMEDIATE` transaction, matching `(id, source_sha256, source_bytes,
+   doc_identity)` rows are reused; misses spawn `synapse-doc links <path>
+   --format json`, validate exact `synapse.doc.links/v1`, normalize the JSON
+   blob, and upsert it; deleted note IDs are removed before `COMMIT`.
+4. **Resolution & serialization (`src/resolve.c`, `src/output.c`):**
+   `sk_resolve_all` resolves all references using sorted path/basename/alias
+   arrays, `hash_vault` computes `vaultSha256` over sorted `(id, \0, sha256, \n)`
+   records, and the selected serializer emits bounded JSON or `en_US` text.
+
+=== Scenario 2: Private Contentless FTS5 Search & Snippet Extraction
+
+Triggered by `search-index` and `search`:
+
+1. **Separate cache refresh (`src/search.c`):** After `sk_vault_load` builds the
+   hashed inventory, `prepare_database` opens `search/<vault-sha256>.sqlite3`
+   (or `:memory:` under `--no-search-index` / absent cache env in auto mode),
+   verifies `application_id=0x534b5331`, `user_version=1`, exact 7 schema
+   objects, exact contentless `CREATE VIRTUAL TABLE search` DDL, and
+   `secure-delete=1`.
+2. **Atomic token generation:** Inside `BEGIN IMMEDIATE`, matching
+   `(id, source_sha256, source_bytes)` rows whose FTS5 row presence matches
+   `searchable` are reused. New/changed notes are reread via
+   `sk_note_read_source`; valid UTF-8 without NUL bytes is tokenized into
+   contentless FTS5 (`searchable=1`), while non-UTF-8 or NUL-bearing files are
+   recorded as `searchable=0` (`unsearchableNotes`). Stale rows/tokens are
+   deleted, counts are cross-checked, and `INSERT INTO search(search)
+   VALUES('integrity-check')` executes prior to `COMMIT`.
+3. **Bounded literal query compilation & ranking:** `query_terms` validates
+   1..256 UTF-8 bytes with no control characters, runs the FTS5 `unicode61
+   remove_diacritics 2` tokenizer to collect 1..16 unique tokens (each <= 128
+   bytes), and emits `"token"* AND ...`. Matches are counted and selected with
+   `ORDER BY bm25(search), d.id COLLATE BINARY LIMIT ?2` (`1..100`, default 20).
+4. **Authoritative snippet revalidation:** For each returned row,
+   `sk_note_read_source` reopens the vault file component-by-component with
+   `openat(..., O_NOFOLLOW)`, checks `fstat` (`st_dev`, `st_ino`, `st_size`)
+   before and after reading, re-verifies SHA-256, locates the earliest matching
+   token byte range with `unicode61`, and slices a UTF-8-aligned snippet of at
+   most 320 bytes (`startByte`, `endByte`, `matchStartByte`, `matchEndByte`,
+   `text`).
+
+=== Scenario 3: Failure, Concurrency, and Explicit Recovery
+
+* **Invalid Markdown syntax:** Fails closed by default (`exit 1`) and rolls back
+  the cache transaction. Passing `--allow-invalid` retains invalid notes as
+  hashed `status="invalid"` nodes with fallback titles and zero inferred links;
+  cached `status=0` rows likewise fail closed unless `--allow-invalid` is
+  supplied on subsequent runs.
+* **Concurrent writers:** Both SQLite caches run in WAL mode with
+  `sqlite3_busy_timeout(database, 2000)` and `BEGIN IMMEDIATE`, verified with
+  4-way concurrent `index` and `search-index` runs in `tests/run.sh`.
+* **Corrupt, foreign, or tampered caches:** Symlinks, hardlinks (`st_nlink != 1`),
+  non-`0600` permissions, undeclared triggers/tables, weakened `secure-delete`,
+  missing FTS rows, or non-SQLite bytes fail closed with explicit recovery
+  guidance (`--rebuild-index` or `--rebuild-search-index`).
+* **Scoped graph fallback:** Vaults exceeding 4,096 notes fail closed on global
+  `graph` with instructions to specify `--scope NOTE --depth 0..8`; local
+  neighborhoods that still exceed 4,096 nodes fail closed asking to reduce
+  `--depth`.

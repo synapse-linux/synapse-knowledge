@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT
+[[section-quality-scenarios]]
+== Quality Requirements
+
+=== Quality Tree
+
+Grounded in ISO/IEC 25010, the quality tree prioritizes security, deterministic
+functional suitability, reliability under hostile or concurrent conditions,
+bounded performance efficiency, and headless portability:
+
+[cols="2,2,4",options="header"]
+|===
+|ISO/IEC 25010 Characteristic |Sub-characteristic |Synapse Knowledge Refinement
+
+|Security
+|Integrity & Confidentiality
+|Read-only vault access; `O_NOFOLLOW` traversal; zero shell evaluation; zero
+absolute paths in contracts/caches; mode-`0700`/`0600` single-link caches;
+contentless FTS5 (`content=''`, `secure-delete=1`); literal-only query grammar.
+
+|Functional Suitability
+|Correctness & Determinism
+|Exact-major `synapse.doc.links/v1` and `synapse.knowledge.*/v1` contracts;
+locale-invariant JSON; byte-identical persistent vs memory-only outputs;
+authoritative snippet byte-range equality.
+
+|Reliability
+|Fault Tolerance & Recoverability
+|Atomic `BEGIN IMMEDIATE` WAL transactions; fail-closed tamper/corruption
+detection; explicit `--rebuild-index`, `--rebuild-search-index`, and
+`--allow-invalid` recovery; 4-way concurrent writer safety.
+
+|Performance Efficiency
+|Resource Utilization & Capacity
+|Hard compile-time ceilings up to 32,768 notes / 512 MiB Markdown, 4,096-node
+graphs, 2 GiB per SQLite DB, 5,000 ms / 32 MiB child bounds, and incremental
+hash-validated reuse avoiding redundant `synapse-doc` spawns.
+
+|Portability & Maintainability
+|Adaptability & Modularity
+|Pure C17 build targeting `x86-64` baseline with zero Qt/Wayland dependencies;
+hardened reproducible builds; clean 7-module internal layout and independent
+`synapse-knowledge-gui` contract boundary.
+|===
+
+=== Quality Scenarios
+
+[cols="2,3,3,3",options="header"]
+|===
+|Category |Stimulus & Environment |Expected Response |Measure
+
+|Security +
+(Filesystem & Traversal)
+|Vault root is a symlink, or contains symlinked `.md` files, `.obsidian`
+scripts, or shell-metacharacter filenames (e.g., `note;touch PWNED.md`).
+|Root symlink is rejected (`exit 1`); interior symlinks and `.obsidian`/`.git`/`.trash`
+subtrees are skipped; metacharacter filenames are passed verbatim via direct
+`argv` with zero shell execution.
+|Verified in `tests/run.sh`: `skippedSymlinks == 1`, `skippedControlDirectories == 1`,
+zero created side-effect files, zero `.obsidian` or realpath leaks in JSON.
+
+|Security +
+(Cache Privacy & Tampering)
+|Derived SQLite cache is widened to `0644`, hardlinked, symlinked, altered
+with an undeclared trigger, stripped of FTS rows, weakened to `secure-delete=0`,
+or overwritten with non-SQLite bytes.
+|Every tampering condition fails closed (`exit 1`) without executing undeclared
+SQL or following links; explicit `--rebuild-index` / `--rebuild-search-index`
+recreates a clean mode-`0600` database.
+|Verified in `tests/run.sh`: 100% rejection across all 7 tamper cases for both
+`indexes/*.sqlite3` and `search/*.sqlite3`; `SELECT count(*) FROM search WHERE body IS NOT NULL == 0`;
+vault realpath absent from raw DB bytes.
+
+|Functional Suitability +
+(Search Correctness & Determinism)
+|Randomized literal prefix queries (1–3 terms, `--limit 1..20`), Unicode
+diacritic queries (`cafe resu` matching `Café résumé`), or FTS operator strings
+(`Architecture OR Missing`) run across persistent and memory-only modes.
+|Operators are treated as literal `AND` prefix tokens; diacritics fold
+deterministically; returned snippets match authoritative source bytes
+byte-for-byte; persistent and `--no-search-index` outputs match identically.
+|Verified in `tests/test_search_random.py` (80/80 randomized differential
+queries across 120 notes pass) and `tests/run.sh` (`cmp` byte equality across
+locales `C.UTF-8`, `it_IT.UTF-8`, `ar_EG.UTF-8`).
+
+|Reliability +
+(Incremental Refresh & Concurrency)
+|Four concurrent `index` or `search-index` processes run against a warm vault,
+or single notes are edited/deleted between refreshes.
+|WAL + `BEGIN IMMEDIATE` + 2,000 ms busy timeout serialize writers cleanly; warm
+runs invoke `synapse-doc links` 0 times; editing 1 note refreshes exactly 1 note
+and reuses the rest; deleting 1 note removes 1 row atomically.
+|Verified in `tests/run.sh`: 4-way concurrent outputs `cmp`-identical; warm
+`refreshedNotes == 0`; single edit `refreshedNotes == 1`; deletion
+`removedNotes == 1`.
+
+|Performance Efficiency +
+(Bounded Large-Vault Scale)
+|Operator inventories or searches a large Markdown vault approaching maximum
+supported scale or requests a graph on a vault with > 4,096 notes.
+|Inventory enforces hard ceilings (<= 32,768 notes, <= 512 MiB Markdown,
+<= 65,536 references, <= 262,144 metadata values, <= 64 depth, <= 2 GiB DBs);
+global `graph` fails closed above 4,096 notes and directs user to
+`--scope NOTE --depth 0..8`.
+|All bounds enforced deterministically via `src/knowledge_internal.h`; child
+parser capped at 5,000 ms / 32 MiB; serialized JSON capped at 64 MiB; search
+capped at 256-byte query / 16 terms / 100 results / 320-byte snippets.
+
+|Portability & Hardening
+|Binary is compiled from clean source for target Linux x86-64 hosts without Qt
+or Wayland installed.
+|Compiles cleanly under `-std=c17 -Wall -Wextra -Wpedantic -Werror` with
+baseline ISA and hardening flags; builds and passes tests with zero GUI libs.
+|`-march=x86-64 -mtune=generic`, `-D_FORTIFY_SOURCE=3`,
+`-fstack-protector-strong`, `-fPIE`, `-Wl,-z,relro,-z,now -pie`, prefix-map
+reproducibility flags in `Makefile`; ASan/UBSan and analyzer gates required
+before packaging (`AGENTS.md`).
+|===

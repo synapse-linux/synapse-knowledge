@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+[[section-glossary]]
+== Glossary
+
+[cols="2,5",options="header"]
+|===
+|Term |Definition
+
+|Authoritative Source
+|The actual `.md`, `.markdown`, or `.mdown` files and attachments inside the
+user's vault directory. All SQLite caches, search tokens, and graph JSON outputs
+are derived and disposable.
+
+|Contentless FTS5 Table
+|An SQLite FTS5 virtual table created with `content=''` and
+`contentless_delete=1`. It stores inverted token indexes for matching and BM25
+ranking without retaining selectable cleartext document bodies.
+
+|Control Directory
+|Hidden repository or workspace metadata directories explicitly skipped during
+descriptor-relative vault traversal: `.git`, `.trash`, and `.obsidian`.
+
+|Disposable Incremental Cache
+|Either of the two private mode-`0600` SQLite databases under
+`<cache-base>/synapse-knowledge/{indexes,search}/<vault-sha256>.sqlite3`.
+Deleting either file loses zero user data.
+
+|Exact-Major Contract
+|A versioned JSON schema (such as `synapse.doc.links/v1` or
+`synapse.knowledge.search/v1`) whose exact schema identifier, field set, value
+types, and bounds are strictly validated; unknown majors or undeclared fields
+fail closed.
+
+|Local Scoped Graph
+|A bounded neighborhood projection built by undirected breadth-first search
+(`--scope NOTE --depth 0..8`, capped at 4,096 nodes) around one uniquely
+resolved note.
+
+|Note Identity (`id`)
+|The case-sensitive, normalized UTF-8 path of a Markdown note relative to the
+vault root (e.g., `docs/Guide.md`).
+
+|Provider Delegation
+|The Synapse architectural boundary where `synapse-knowledge` delegates Markdown
+parsing to `synapse-doc`, graph rendering to `synapse-chart`, and vault edits
+to `synapse-editor` via versioned process contracts rather than duplicating
+their implementations.
+
+|Snippet Revalidation
+|The post-search step in `src/search.c` that reopens each matched note
+descriptor-relatively with `O_NOFOLLOW`, verifies `st_dev`, `st_ino`,
+`st_size`, and SHA-256 against the inventory, and extracts an exact <= 320-byte
+UTF-8 source slice.
+
+|Vault Identity (`vaultIdentity` / `vaultSha256`)
+|`vaultIdentity` is the one-way SHA-256 digest of the canonical vault root path
+used to name private cache files without storing the absolute path;
+`vaultSha256` is the deterministic SHA-256 digest over all sorted `(id,
+sourceSha256)` inventory pairs emitted in JSON contracts.
+|===

@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+[[section-concepts]]
+== Crosscutting Concepts
+
+=== Domain Model & Deterministic Identity
+
+* **Note identity (`id`):** The case-sensitive, normalized UTF-8 vault-relative
+  path (e.g., `Home.md`, `docs/Guide.md`). Notes are discovered by ASCII
+  case-insensitive suffix (`.md`, `.markdown`, `.mdown`) and ordered
+  deterministically via `strcmp`.
+* **Vault digest (`vaultSha256`):** OpenSSL SHA-256 over the sorted sequence of
+  `<id>\0<sourceSha256>\n` records. It changes whenever any note is added,
+  removed, renamed, or modified, and never embeds the absolute vault path.
+* **Typed link & reference model:** Links carry `kind` (`wikilink`, `embed`,
+  `markdown`, `image`), half-open source byte ranges `[startByte, endByte)`, and
+  optional `heading`, `block`, and `label`. Resolution assigns every reference a
+  deterministic `status` (`resolved`, `self`, `missing`, `ambiguous`,
+  `external`, `attachment`). Only `resolved` note-to-note references become
+  aggregated directed graph edges; `external`, `attachment`, and `self`
+  references never create graph edges.
+* **Resolution precedence (`src/resolve.c`):** Exact case-sensitive path wins.
+  Markdown links resolve relative to the source note's directory. Wikilinks and
+  embeds try vault-root exact path, then source-relative exact path, then a
+  unique match across sorted basename and frontmatter alias indexes; multiple
+  matches remain explicitly `ambiguous` with sorted candidate IDs.
+
+=== Security & Filesystem Isolation
+
+* **No vault writes and no shell execution:** `synapse-knowledge` opens vault
+  entries strictly read-only and spawns `synapse-doc` via direct `posix_spawn`
+  / `posix_spawnp` with `stderr` redirected to `/dev/null` and a dedicated
+  process group (`POSIX_SPAWN_SETPGROUP`). Shell metacharacters in filenames
+  remain plain `argv` bytes.
+* **Symlink & traversal defense:** Vault roots are validated via `lstat` (must
+  be a real non-symlink directory) and opened with `O_NOFOLLOW`. Directory
+  traversal uses `openat(..., O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)`
+  and `fstatat(..., AT_SYMLINK_NOFOLLOW)`, rejecting non-UTF-8 or control-byte
+  path components and skipping symlinks plus hidden control directories
+  (`.git`, `.trash`, `.obsidian`).
+* **TOCTOU-resistant snippet rereading:** `sk_note_read_source` walks every
+  path component from the vault root with `openat(..., O_NOFOLLOW)`, verifies
+  `fstat` (`st_dev`, `st_ino`, `st_size`) before and after reading, rejects any
+  trailing bytes, and re-verifies the OpenSSL SHA-256 digest against the
+  inventory before slicing snippets.
+
+=== Persistence, Cache Privacy & SQLite Hardening
+
+Both SQLite caches are physically separated, disposable, and hardened identically:
+
+[cols="2,2,2",options="header"]
+|===
+|Property |Metadata Cache (`src/index.c`) |Search Cache (`src/search.c`)
+
+|Relative location
+|`synapse-knowledge/indexes/<vault-sha256>.sqlite3`
+|`synapse-knowledge/search/<vault-sha256>.sqlite3`
+
+|`PRAGMA application_id` / `user_version`
+|`0x534b4e31` (`"SKN1"`) / `1`
+|`0x534b5331` (`"SKS1"`) / `1`
+
+|Declared schema objects
+|Exact 2 tables: `metadata`, `notes` (`WITHOUT ROWID`)
+|Exact 7 objects: `metadata`, `documents`, `search`, `search_config`,
+`search_data`, `search_docsize`, `search_idx`
+
+|Stored note body text
+|None (normalized `synapse.doc.links/v1` JSON blobs only)
+|None (`USING fts5(body,content='',contentless_delete=1,...)`)
+
+|Deletion hygiene
+|`PRAGMA secure_delete=FAST`
+|`PRAGMA secure_delete=ON` + FTS5 `secure-delete=1`
+
+|Filesystem & SQLite guards
+|Dir `0700`, file `0600`, `st_nlink==1`, `SQLITE_OPEN_NOFOLLOW`,
+`trusted_schema=OFF`, `SQLITE_DBCONFIG_DEFENSIVE=1`, WAL, `max_page_count` <= 2 GiB
+|Same guards plus `sqlite3_enable_load_extension(db, 0)`, exact FTS5 DDL check,
+and FTS5 `integrity-check` before `COMMIT`
+|===
+
+=== Error Handling & Fail-Closed Recovery
+
+* Exit codes follow a stable CLI convention: `0` on success, `1` on runtime,
+  validation, cache, or vault errors, and `2` on invalid CLI arguments/usage.
+* Invalid Markdown knowledge syntax aborts by default; explicit
+  `--allow-invalid` retains hashed `status="invalid"` nodes with zero invented
+  metadata or links.
+* Any unexpected JSON key, schema major mismatch, undeclared SQLite object,
+  permission widening, hardlink/symlink substitution, or mid-read source
+  mutation fails closed with an explicit `stderr` diagnostic.
+
+=== Localization & Determinism
+
+* Human-readable CLI output (`--format text` and `stderr` messages) is
+  deterministic `en_US` under every host locale.
+* Machine-readable JSON output (`--format json`) is strictly locale-neutral
+  (verified across `C.UTF-8`, `it_IT.UTF-8`, and `ar_EG.UTF-8`).
+* Persistent caches and in-memory execution (`--no-index`, `--no-search-index`)
+  produce byte-identical `inspect`, `notes`, `graph`, and `search` JSON.
+
+=== Testability & Verification Strategy
+
+* **`tests/run.sh`:** End-to-end deterministic suite verifying all 7
+  subcommands, text/JSON contracts, locale invariance, symlink/hostile-filename
+  rejection, strict parser contract rejection (including undeclared fields),
+  `--allow-invalid` persistence and recovery, 4-way concurrent cache writers,
+  cache tampering/corruption recovery (undeclared triggers, mode `0644`,
+  hardlinks, symlinks, deleted FTS rows, weakened `secure-delete`, corrupt
+  bytes), Unicode diacritic search, non-UTF-8/NUL unsearchable notes, and
+  env-less memory-only fallback.
+* **`tests/test_search_random.py`:** Deterministic seeded (`0x5EA2C4`)
+  differential oracle running 80 randomized prefix queries over 120 generated
+  notes and asserting exact match sets, ranking invariants, byte-for-byte
+  authoritative snippets, and persistent vs `--no-search-index` equivalence.
+* **Compiler & hardening gates:** Strict GCC/Clang C17 (`-Werror`), ASan/UBSan,
+  static analyzer, reproducible prefix-map builds, ELF hardening (`PIE`, full
+  `RELRO`, `_FORTIFY_SOURCE=3`), and `x86-64` baseline verification prior to
+  packaging.

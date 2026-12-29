@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+[[section-introduction-and-goals]]
+== Introduction and Goals
+
+=== Requirements Overview
+
+Synapse Knowledge (`synapse-knowledge`, currently `0.1.0-alpha.5` on `develop@6bd8580`)
+is the local-first, read-only C17 Markdown vault authority for Synapse. It
+operates over local terminals, scripts, and SSH sessions with zero graphical
+toolkit dependencies and never writes into a user's vault.
+
+Core implemented capabilities:
+
+* **Bounded vault inventory (`inspect`, `notes`):** Descriptor-relative traversal
+  of `.md`, `.markdown`, and `.mdown` notes with OpenSSL SHA-256 hashing of every
+  note and deterministic vault digests (`vaultSha256`).
+* **Delegated Markdown parsing (`synapse.doc.links/v1`):** Direct-`argv`
+  invocation of `synapse-doc links` to extract frontmatter title, aliases, tags,
+  and source-ranged link occurrences without copying or forking the parser.
+* **Disposable incremental metadata cache (`index`):** Private mode-`0600` SQLite
+  cache (`indexes/<vault-sha256>.sqlite3`) reusing validated parser contracts by
+  note ID, source size, SHA-256, and `synapse-doc --version` identity without
+  storing Markdown bodies or absolute vault paths.
+* **Private contentless full-text search (`search-index`, `search`):** Physically
+  separate mode-`0600` contentless SQLite FTS5 (`unicode61 remove_diacritics 2`)
+  cache (`search/<vault-sha256>.sqlite3`) supporting bounded literal prefix
+  queries and hash-validated authoritative source snippets.
+* **Deterministic resolution, backlinks, and graphs (`backlinks`, `graph`):**
+  Sorted path, basename, and alias resolution emitting typed resolved, self,
+  missing, ambiguous, external, and attachment states, plus global graphs (up to
+  4,096 notes) and local `--scope` / `--depth 0..8` projections for `synapse-chart`.
+
+=== Quality Goals
+
+[cols="1,2,4",options="header"]
+|===
+|Priority |Quality Goal |Concrete Architectural Target
+
+|1
+|Security & Vault Integrity
+|Zero vault writes; descriptor-relative `O_NOFOLLOW` / `AT_SYMLINK_NOFOLLOW`
+traversal; zero shell execution; zero absolute vault paths in JSON contracts or
+SQLite caches; mode-`0700` cache directories and mode-`0600` single-link cache
+files; fail-closed validation on untrusted parser output, schemas, and queries.
+
+|2
+|Determinism & Contract Fidelity
+|Byte-identical JSON output across host locales (`LC_ALL=C.UTF-8`, `it_IT.UTF-8`,
+`ar_EG.UTF-8`) and across persistent vs memory-only execution (`--no-index`,
+`--no-search-index`); exact-major schema validation (`synapse.doc.links/v1`,
+`synapse.knowledge.*/v1`).
+
+|3
+|Privacy & Disposability of Derived State
+|No Markdown body text stored in either SQLite cache (`indexes/*.sqlite3` holds
+normalized link contracts; `search/*.sqlite3` uses contentless FTS5 `content=''`
+with `secure_delete=ON` and FTS `secure-delete=1`). Deleting caches loses zero
+user data.
+
+|4
+|Bounded Resource Predictability
+|Explicit hard ceilings on notes (32,768), aggregate Markdown (512 MiB),
+directory depth (64), references (65,536), metadata values (262,144), graph
+nodes (4,096), subprocess stdout (32 MiB) and time (5,000 ms), JSON output
+(64 MiB), database size (2 GiB each), and search queries/results/snippets.
+
+|5
+|Headless Autonomy & Portability
+|Pure C17 build targeting `x86-64` baseline with hardening (`_FORTIFY_SOURCE=3`,
+PIE, full RELRO) and zero Qt or Wayland dependencies so SSH, headless, and
+desktop (`synapse-knowledge-gui`) workflows share one authoritative CLI.
+|===
+
+=== Stakeholders
+
+[cols="2,2,4",options="header"]
+|===
+|Role |Contact / Owner |Expectations
+
+|End Users & SSH Operators
+|Synapse Linux users
+|Fast, deterministic, non-destructive vault inspection, backlinks, graphs, and
+private full-text search over local TTY or SSH without losing data if caches are
+cleared.
+
+|Desktop Client Maintainers
+|`synapse-knowledge-gui` maintainers
+|Stable exact-major JSON process contracts (`synapse.knowledge.*/v1`), clear
+exit codes, no private ABI coupling, and reliable error signaling on invalid
+vaults or caches.
+
+|Sibling Provider Maintainers
+|`synapse-doc`, `synapse-chart`, `synapse-editor`, `synapse-core`
+|Strict adherence to `synapse.doc.links/v1` and `synapse.knowledge.graph/v1`
+boundaries without duplicating parser, renderer, or mutation responsibilities.
+
+|Packaging & Release Engineers
+|`synapse-pkgbuilds/synapse-knowledge`
+|Reproducible C17 `x86-64` baseline builds, MIT licensing and SPDX compliance,
+compiler/sanitizer/hardening cleanliness, and clear acceptance boundaries.
+|===
