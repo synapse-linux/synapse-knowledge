@@ -571,7 +571,7 @@ $binary search-index "$fixtures/vault" --rebuild-search-index >/dev/null
 python - "$search_database" <<'PY'
 import sqlite3,sys
 con=sqlite3.connect(sys.argv[1])
-con.execute("update search_config set v=0 where k='secure-delete'")
+con.execute("insert or replace into search_config(k,v) values('secure-delete',0)")
 con.commit(); con.close()
 PY
 if $binary search-index "$fixtures/vault" >/dev/null 2>&1; then

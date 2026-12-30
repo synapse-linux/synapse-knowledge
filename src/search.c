@@ -309,8 +309,7 @@ static int initialize_database(sqlite3 *database, const char *identity,
             ");"
             "CREATE VIRTUAL TABLE search USING fts5("
             "body,content='',contentless_delete=1,"
-            "tokenize='unicode61 remove_diacritics 2');"
-            "INSERT INTO search(search,rank) VALUES('secure-delete',1);";
+            "tokenize='unicode61 remove_diacritics 2');";
         if (sqlite_exec_checked(database, schema, error, error_size) != 0) {
             (void)sqlite3_exec(database, "ROLLBACK", NULL, NULL, NULL);
             set_error(error, error_size,
@@ -375,17 +374,33 @@ static int initialize_database(sqlite3 *database, const char *identity,
         return -1;
     }
     sqlite3_finalize(schema_statement);
+    int secure_delete_pragma = 0;
+    if (pragma_integer(database, "PRAGMA secure_delete",
+                       &secure_delete_pragma, error, error_size) != 0
+        || secure_delete_pragma != 1) {
+        set_error(error, error_size,
+                  "search secure-delete pragma is invalid; use --rebuild-search-index");
+        return -1;
+    }
+    size_t config_rows = 0;
+    if (scalar_count(database, "SELECT count(*) FROM search_config",
+                     &config_rows, error, error_size) != 0
+        || config_rows != 1U) {
+        set_error(error, error_size,
+                  "search configuration is invalid; use --rebuild-search-index");
+        return -1;
+    }
     sqlite3_stmt *configuration = NULL;
     if (sqlite3_prepare_v2(database,
-            "SELECT v FROM search_config WHERE k='secure-delete'", -1,
+            "SELECT v FROM search_config WHERE k='version'", -1,
             &configuration, NULL) != SQLITE_OK
         || sqlite3_step(configuration) != SQLITE_ROW
         || sqlite3_column_type(configuration, 0) != SQLITE_INTEGER
-        || sqlite3_column_int(configuration, 0) != 1
+        || sqlite3_column_int(configuration, 0) != 4
         || sqlite3_step(configuration) != SQLITE_DONE) {
         if (configuration) sqlite3_finalize(configuration);
         set_error(error, error_size,
-                  "search secure-delete configuration is invalid; use --rebuild-search-index");
+                  "search configuration is invalid; use --rebuild-search-index");
         return -1;
     }
     sqlite3_finalize(configuration);
